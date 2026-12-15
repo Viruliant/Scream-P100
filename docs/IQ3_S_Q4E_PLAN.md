@@ -32,15 +32,17 @@ evidence recorded.
 - MTP: `blk.40.*` (30 tensors, incl. `nextn.*` and the BF16 indexer
   projections) is entirely Q4_K/F32/BF16 — all types q4e already supports.
   `--mtp nextn` needs no `Q4E_MTP_BLOB` grafting.
-- PLE table candidates:
-  - on disk: `/home/5dd578ff/shared/models/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf`
-    — `per_layer_token_embd.weight [128, 160003584] IQ4_NL` (11.8 GiB).
-    The `Strata/models/Qwen4-35B-A3B-Merged` dir symlinks this same file.
-    q4e's `iq4nl_row` reads it today.
-  - ISTA BF16 (40,960,917,696 B, SHA `7acac59c…f70ad49` pending — download was
-    at 86%) and ISTA Q8_0 (21,760,487,616 B) on the Hub. Q8_0 has
-    `q8_0_row` in q4e already. BF16 would need a new row case and does not fit
-    resident; it stays the strata-split-2/mmap fallback's table.
+- PLE table — **decided and switched (M0, 2026-12-15): shard 2 = symlink to
+  Unsloth's IQ4_NL table**, `/home/5dd578ff/shared/models/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf`
+  (`per_layer_token_embd.weight [128, 160003584] IQ4_NL`, 11.8 GiB, already on
+  disk; q4e's `iq4nl_row` reads it today — the running engine serves it).
+  The identity check (`nix/q4e_test/table_identity.py`, 65,529 seeded rows,
+  q4e's own row semantics) compared it against ISTA's BF16 table:
+  Pearson r = 0.997103, median rel err 0.0913, worst row r 0.9951 —
+  IQ4_NL quantization noise only, same weights. No Q8_0 download.
+  ISTA's BF16 table (40,960,917,696 B, SHA-256 `7acac59c…f70ad49`, verified)
+  stays on disk as the strata-split-2/mmap fallback; drop it after M5 passes.
+  It is NOT for q4e: no `table_row` case and 38 GiB will not fit resident.
 - Block sizes (QK=256): IQ2_XXS 66 B, IQ2_S 82 B, IQ1_M 56 B — confirmed via
   strata's `kGrBytes` ("match ggml"); IQ2_XS 74 B to be confirmed from
   `third_party/llama.cpp/ggml/src/ggml-common.h` static_asserts in M1.
@@ -62,24 +64,31 @@ evidence recorded.
 
 ## Milestones
 
-### M0 — Ground truth + the table decision  *(safe beside the engine)*
+### M0 — Ground truth + the table decision  *(safe beside the engine)* — done 2026-12-15
 
 Work:
-1. Re-verify shard 1 SHA-256. — **done**: matches.
-2. BF16 table download finishes; the download script SHA-verifies it
-   (`7acac59c…`) and symlinks it as `-00002-of-00002.gguf` (that symlink is for
-   the llama.cpp/strata route; M3 replaces it for q4e).
+1. Re-verify shard 1 SHA-256. — **done**: matches (`4177fa74…d73c6`).
+2. BF16 table download + SHA verify. — **done**: `7acac59c…f70ad49` OK
+   (40,960,917,696 B; the script's BF16-as-shard-2 symlink served the
+   llama.cpp/strata route and was replaced for q4e in step 4).
 3. Table-identity check (`nix/q4e_test/table_identity.py`): dequantize N random
    rows (fixed seed) from ISTA's BF16 table and from the Unsloth IQ4_NL table,
    compare. Pass = IQ4_NL quantization noise only: Pearson r > 0.99 and median
-   relative error < 0.10.
-4. Decision: shard 2 = symlink to the Unsloth IQ4_NL file (if 3 passes), else
-   download ISTA's Q8_0 (20.3 GiB, ~15 min) and symlink that.
+   relative error < 0.10. — **done, passed**: 65,529 seeded rows of q4e's
+   128-element PLE rows; r = 0.997103, median rel err 0.0913, nRMSE 0.0761,
+   worst row r 0.9951. Output: `nix/q4e_test/table_identity_out.txt`.
+   (The script encodes GGUF's offset rule — absolute = align_up(header,
+   general.alignment|32) + stored offset, as in gguf_min.cpp.)
+4. Decision: **shard 2 = symlink to the Unsloth IQ4_NL file** — switched
+   2026-12-15: `gsq-rco/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00002-of-00002.gguf` →
+   `Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf`, parsed back through the
+   symlink (PLE, IQ4_NL, [128, 160003584]). No Q8_0 download. The BF16 file
+   stays on disk for the strata fallback until M5 passes.
 
 Verify: `sha256sum` outputs recorded; the identity script + its output log
 committed under `nix/q4e_test/`.
 
-Commit: `q4e IQ3_S: M0 — shard-1 hash re-verified, PLE table identity <result>`
+Commit: `2157fe1` — q4e IQ3_S: M0 — PLE table identity: same weights, shard 2 = Unsloth IQ4_NL
 
 ### M1 — The reader accepts all 912 tensors  *(host-only, no engine impact)*
 
@@ -132,11 +141,11 @@ Commit: `q4e: device dequant for IQ1_M/IQ2_XXS/IQ2_XS/IQ2_S, expert dispatch (IS
 ### M3 — Shard 2 (PLE table) wiring + launch profile  *(safe)*
 
 Work:
-- Create `Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00002-of-00002.gguf` per M0's decision
-  (symlink to the Unsloth IQ4_NL shard, or to a downloaded+verified Q8_0 table).
-  `GgufMin` auto-loads `-0000N-of-0000M` beside the first shard, so the name
-  must match exactly. (The download script's BF16 symlink gets replaced here;
-  the BF16 file itself stays on disk for the strata fallback.)
+- Shard-2 symlink: **already in place from M0** —
+  `Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00002-of-00002.gguf` → Unsloth's IQ4_NL table
+  (the M1 test confirms `GgufMin` picks it up beside shard 1; the name must
+  match `-0000N-of-0000M` exactly). Remaining: confirm `row_bytes` = 72 and
+  the PLE census in the M1 test output.
 - `iq3s_profile.json`: copy of the live profile with `--native` → ISTA shard 1
   (and the vision block's model path updated). Live `profile.json` untouched.
 
