@@ -13,16 +13,16 @@ namespace q4e {
 // ------------------------------------------------------------------ weight types (GGUF numbering)
 enum : int {
     T_F32 = 0, T_F16 = 1, T_Q8_0 = 8, T_Q4_K = 12, T_Q5_K = 13, T_Q6_K = 14,
-    T_IQ2_XXS = 16, T_IQ2_XS = 17, T_IQ4_NL = 20, T_IQ3_S = 21, T_IQ2_S = 22, T_IQ4_XS = 23, T_IQ1_M = 29, T_BF16 = 30
+    T_IQ2_XXS = 16, T_IQ2_XS = 17, T_IQ3_XXS = 18, T_IQ4_NL = 20, T_IQ3_S = 21, T_IQ2_S = 22, T_IQ4_XS = 23, T_IQ1_M = 29, T_BF16 = 30
 };
 // T_Q6_KX (12 Dec): q4e's own layout of the experts' Q6_K without the pad (q4e_fast.cuh), the same values and sums as T_Q6_K
 enum : int { T_Q6_KX = 114 };
 __host__ __device__ constexpr bool q6t(int t) { return t == T_Q6_K || t == T_Q6_KX; }
-// the IQ expert types (ISTA's GSQ-RCO IQ3_S, 15 Dec: IQ2_XXS / IQ2_XS / IQ2_S / IQ1_M join IQ3_S / IQ4_XS): every expert
-// kernel's IQ branch (q4e_iq.cuh's iq_qload / iq_qdot / iq_blk32, q4e_fast.cuh's dotq2, q4e_win.cuh's kq_load / kq_dot,
+// the IQ expert types (ISTA's GSQ-RCO IQ3_S, 15 Dec: IQ3_XXS / IQ2_XXS / IQ2_XS / IQ2_S / IQ1_M join IQ3_S / IQ4_XS): every
+// expert kernel's IQ branch (q4e_iq.cuh's iq_qload / iq_qdot / iq_blk32, q4e_fast.cuh's dotq2, q4e_win.cuh's kq_load / kq_dot,
 // q4e_pf.cuh's iq_load / iq_dec) takes them together
 __host__ __device__ constexpr bool iqxt(int t) {
-    return t == T_IQ3_S || t == T_IQ4_XS || t == T_IQ2_XXS || t == T_IQ2_XS || t == T_IQ2_S || t == T_IQ1_M;
+    return t == T_IQ3_S || t == T_IQ4_XS || t == T_IQ3_XXS || t == T_IQ2_XXS || t == T_IQ2_XS || t == T_IQ2_S || t == T_IQ1_M;
 }
 
 // the residual: HC = 4 streams of N

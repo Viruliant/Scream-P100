@@ -73,10 +73,11 @@ __device__ __forceinline__ void q8_dec(const Raw& r, uint4* out) {
     out[3] = make_uint4(cv(r.b.z, d1, 0x4140u), cv(r.b.z, d1, 0x4342u), cv(r.b.w, d1, 0x4140u), cv(r.b.w, d1, 0x4342u));
 }
 
-// IQ3_S / IQ4_XS units (UD-Q3_K_XL's gate/up experts, 12 Dec 2026) and ISTA's IQ3_S four (15 Dec 2026): k-step j holds 32-value
+// IQ3_S / IQ4_XS units (UD-Q3_K_XL's gate/up experts, 12 Dec 2026) and ISTA's IQ3_S five (15 Dec 2026): k-step j holds 32-value
 // blocks 2 j and 2 j + 1; a unit is values 16 h .. 16 h + 15 of each. IQ4_XS (136-byte superblocks as in the file): c.x d |
 // scales_h, c.y scales_l, a / b the two blocks' 16 qs bytes. IQ3_S (q4e's 112-byte superblocks, q4e_iq.cuh): a the quarter's 16
-// qs bytes, c.x / c.y its sign bytes, b qh[8] | scales[4] | d. The four (q4e_repack.hpp's card layouts): IQ2_XXS a the quarter's
+// qs bytes, c.x / c.y its sign bytes, b qh[8] | scales[4] | d. IQ3_XXS (112-byte superblocks, q4e_repack.hpp): a the quarter's 16
+// qs bytes, c.x / c.y its two aux32 words, s d. The other four (q4e_repack.hpp's card layouts): IQ2_XXS a the quarter's
 // 16 qs bytes, s d; IQ2_XS a the quarter's 8 qs words, c.x the two scale bytes, s d; IQ2_S a the two blocks' idx / sign words,
 // b.x qh | scales << 16, s d; IQ1_M a the two blocks' idx words, b.x the four qh bytes, b.y sc | d << 16. Aligned loads only
 template <int TY>
@@ -94,6 +95,11 @@ __device__ __forceinline__ void iq_load(const uint8_t* __restrict__ b, int j, Ra
         const uint2 sg = __ldg((const uint2*) (b + IQ3S_SG + 8 * j));
         r.c.x = sg.x, r.c.y = sg.y;
         r.b = __ldg((const uint4*) (b + IQ3S_QH));
+    } else if constexpr (TY == T_IQ3_XXS) {
+        r.a = __ldg((const uint4*) (b + IQ3XXS_QS + 16 * j));
+        const uint2 aux = __ldg((const uint2*) (b + IQ3XXS_AUX + 8 * j));
+        r.c.x = aux.x, r.c.y = aux.y;
+        r.s = (uint32_t) __ldg((const unsigned short*) (b + IQ3XXS_D));
     } else if constexpr (TY == T_IQ2_XXS) {
         const uint2 q0 = __ldg((const uint2*) (b + IQ2XXS_QS + 16 * j)), q1 = __ldg((const uint2*) (b + IQ2XXS_QS + 16 * j + 8));
         r.a = make_uint4(q0.x, q0.y, q1.x, q1.y);
@@ -159,6 +165,24 @@ __device__ __forceinline__ void iq_dec(const Raw& r, int j, int h, uint4* out) {
                 const uint32_t g1 = iq3_grid(((w >> (16 * lp)) & 0xFFu) | ((qh << (8 - 2 * l)) & 256u));
                 const uint32_t g2 = iq3_grid(((w >> (16 * lp + 8)) & 0xFFu) | ((qh << (7 - 2 * l)) & 256u));
                 const uint32_t sb = (sw >> (8 * l)) & 0xFFu;
+                const uint32_t v1 = iq3_signed(g1, sb), v2 = iq3_signed(g2, sb >> 4);
+                out[2 * i + lp] = make_uint4(cv(v1, dd, 0x4140u), cv(v1, dd, 0x4342u), cv(v2, dd, 0x4140u), cv(v2, dd, 0x4342u));
+            }
+        }
+    } else if constexpr (TY == T_IQ3_XXS) {
+        const float d = iq_hf(r.s);
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const uint32_t aw = i ? r.c.y : r.c.x;
+            const half2 dd = dupf(d * (0.5f + (float) (aw >> 28)) * 0.5f);   // one aux32 a block, ggml's dequantize_row_iq3_xxs
+            const uint32_t wa[4] = {r.a.x, r.a.y, r.a.z, r.a.w};
+#pragma unroll
+            for (int lp = 0; lp < 2; ++lp) {
+                const int l = 2 * h + lp;
+                const uint32_t w = wa[2 * i + h] >> (16 * lp);
+                const uint32_t g1 = __ldg(&g_iq3xxs_grid[w & 0xFFu]);
+                const uint32_t g2 = __ldg(&g_iq3xxs_grid[(w >> 8) & 0xFFu]);
+                const uint32_t sb = __ldg(&g_ksigns_iq2xs[(aw >> (7 * l)) & 127u]);
                 const uint32_t v1 = iq3_signed(g1, sb), v2 = iq3_signed(g2, sb >> 4);
                 out[2 * i + lp] = make_uint4(cv(v1, dd, 0x4140u), cv(v1, dd, 0x4342u), cv(v2, dd, 0x4140u), cv(v2, dd, 0x4342u));
             }

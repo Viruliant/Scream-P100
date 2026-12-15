@@ -3931,6 +3931,7 @@ struct KQ<T_Q6_K> {
 template <> struct KQ<T_Q6_KX> : KQ<T_Q6_K> {};   // the experts' Q6_K without the pad (d apart: kq_load's dq)
 template <> struct KQ<T_IQ4_XS> : IQQ<T_IQ4_XS> {};   // UD-Q3_K_XL's gate/up experts (q4e_iq.cuh)
 template <> struct KQ<T_IQ3_S> : IQQ<T_IQ3_S> {};
+template <> struct KQ<T_IQ3_XXS> : IQQ<T_IQ3_XXS> {};   // ISTA's GSQ-RCO IQ3_S (15 Dec 2026)
 template <> struct KQ<T_IQ2_XXS> : IQQ<T_IQ2_XXS> {};   // ISTA's GSQ-RCO IQ3_S (15 Dec 2026)
 template <> struct KQ<T_IQ2_XS> : IQQ<T_IQ2_XS> {};
 template <> struct KQ<T_IQ2_S> : IQQ<T_IQ2_S> {};
@@ -4029,18 +4030,19 @@ __device__ __forceinline__ float kq_dot(const KQ<TY>& r, int q, const float* xq,
         return d * (sc0 * a0 + sc1 * a1) - dm * (m0 * s0 + m1 * s1);
     }
 }
-// gate|up: blocks (t, row group), RPW rows a warp. GS (IQ3_S only, 12 Dec): the block copies IQ3_S's grid (2 KB) into shared
-// memory first and reads it there (the same values)
+// gate|up: blocks (t, row group), RPW rows a warp. GS (IQ3_S 12 Dec, IQ3_XXS 15 Dec): the block copies the grid (IQ3_S 2 KB,
+// IQ3_XXS 1 KB) into shared memory first and reads it there (the same values)
 template <int TY, int RPW, bool GS = false>
 __global__ void __launch_bounds__(256) k_w_moe_gu3(const uint8_t* __restrict__ G, const uint8_t* __restrict__ U, size_t rb, size_t ebytes,
                                                    const int* __restrict__ sel, const float* __restrict__ x, float* __restrict__ h, int rows) {
-    constexpr bool G3 = GS && TY == T_IQ3_S;
+    constexpr bool G3 = GS && (TY == T_IQ3_S || TY == T_IQ3_XXS);
+    constexpr int GN = TY == T_IQ3_S ? 512 : 256;
     const int t = blockIdx.x;
     __shared__ __align__(16) float xs[(N / 64) * 68];
     __shared__ float sx[N / 32];
-    __shared__ uint32_t gsm[G3 ? 512 : 1];
+    __shared__ uint32_t gsm[G3 ? GN : 1];
     if constexpr (G3)
-        for (int i = threadIdx.x; i < 512; i += blockDim.x) gsm[i] = g_iq3s_grid[i];
+        for (int i = threadIdx.x; i < GN; i += blockDim.x) gsm[i] = TY == T_IQ3_S ? g_iq3s_grid[i] : g_iq3xxs_grid[i];
     constexpr bool nosx = q6t(TY) || iqxt(TY);   // the K-quant mins' sums only for Q4_K / Q5_K
     stage68<q6t(TY)>(x + t * N, xs, nosx ? nullptr : sx, N);   // Q6_K gate/up (UD-Q5_K_XL): kq_dot's order, as down's
     __syncthreads();
@@ -4774,11 +4776,16 @@ __global__ void k_fold_tok(const float* __restrict__ am, unsigned long long* pee
     if (t == 0) cnt[0] = k + 1;
 }
 // a token row of the IQ4_NL table (page-locked host memory, mapped) to f32 as the host's iq4nl_row makes it; blocks T. Q6: the
-// Q6_K table of UD-Q5_K_XL (12 Dec) as the host's deq_k_row makes it: (d * sc) * (q - 32), the same two roundings
-template <bool Q6 = false>
+// Q6_K table of UD-Q5_K_XL (12 Dec) as the host's deq_k_row makes it: (d * sc) * (q - 32), the same two roundings. BF (15 Dec):
+// ISTA's BF16 token_embd as bf2f makes it -- the bits shifted into an f32, exact (q4e_kern.cuh)
+template <bool Q6 = false, bool BF = false>
 __global__ void __launch_bounds__(256) k_fold_emb(const uint8_t* __restrict__ tab, size_t rb, const int* __restrict__ tok, float* __restrict__ e) {
     const int t = blockIdx.x;
     const uint8_t* row = tab + (size_t) tok[t] * rb;
+    if constexpr (BF) {
+        for (int j = threadIdx.x; j < N; j += 256) e[(size_t) t * N + j] = bf2f(row + 2 * j);
+        return;
+    }
     if constexpr (Q6) {
         for (int j = threadIdx.x; j < N; j += 256) {
             const uint8_t* b = row + 210 * (j >> 8);

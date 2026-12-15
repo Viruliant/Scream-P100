@@ -8,7 +8,8 @@
 # stays where it is, /home/5dd578ff/shared/models/gsq-rco/ (shard 1 ISTA's IQ3_S, shard 2 the M0
 # symlink to the IQ4_NL PLE table). The server runs in the background, its log in DATA/logs/q4e_test.log
 # and its pid in DATA/q4e_test.pid; nix/q4e_test/end_service.sh stops it. The engine loads in about
-# five minutes, so the script waits up to STRATA_WAIT seconds (900 by default) for /health.
+# five minutes, so the script waits up to STRATA_WAIT seconds (900 by default) for /health, failing fast with the log's
+# tail if the server's process dies on the way (15 Dec, M5's dry run).
 #
 #   nix build .#q4e && nix develop --command ./nix/q4e_test/run_iq3s_Qwen4_35b.sh
 #   nix build .#q4e && nix develop --command ./nix/q4e_test/run_iq3s_Qwen4_35b.sh /data/iq3s-run
@@ -96,9 +97,18 @@ fi
 printf 'iq3s_test: starting the server on http://%s:%s with %s (the log is %s)\n' "$HOST" "$PORT" "$CFG" "$LOG"
 nohup bash run.sh "$DATA" --port "$PORT" --host "$HOST" --config "$CFG" --strata "$STRATA_DIR" >>"$LOG" 2>&1 &
 echo $! >"$PIDFILE"
+SPID=$(cat "$PIDFILE")
 
 for ((i = 0; i < WAIT; i++)); do
   health && break
+  # the server's process gone (or a zombie -- it exited and this shell has not reaped it yet): say so now, with the
+  # log's tail, rather than waiting out WAIT for a /health that will never come (M5's dry run, 15 Dec: the engine
+  # died loading and 900 s of silence hid the crash in the log)
+  if ! kill -0 "$SPID" 2>/dev/null || [ "$(sed 's/.*) //' "/proc/$SPID/stat" 2>/dev/null | cut -d' ' -f1)" = "Z" ]; then
+    printf 'error: the server (pid %s) died after %ss; the log is %s, its tail:\n' "$SPID" "$i" "$LOG" >&2
+    tail -n 30 "$LOG" >&2
+    exit 1
+  fi
   sleep 1
 done
 if ! health; then

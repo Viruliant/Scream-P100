@@ -268,6 +268,22 @@ void deq_k_row(int type, const uint8_t* row, int n, float* y) {
                     y[128 * n2 + 96 + l] = d * sc[is + 6] * (((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) - 32);
                 }
             }
+        } else if (type == T_IQ4_XS) {
+            // ISTA's IQ4_XS dense attention weights (M2c census: qkv_gate x6, attn_q x2, attn_output, ssm_out): ggml's
+            // dequantize_row_iq4_xs, the same roundings -- dl = d (ls - 32), the values dl * kvalues_iq4nl[nibbles]
+            static const int8_t kv[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+            const uint8_t* b = row + sb * 136;
+            const float d = h2f_host(b);
+            const int sh = b[2] | (b[3] << 8);
+            for (int ib = 0; ib < 8; ++ib) {
+                const int ls = ((b[4 + (ib >> 1)] >> (4 * (ib & 1))) & 0xF) | (((sh >> (2 * ib)) & 3) << 4);
+                const float dl = d * (float) (ls - 32);
+                const uint8_t* q = b + 8 + 16 * ib;
+                for (int j = 0; j < 16; ++j) {
+                    y[32 * ib + j] = dl * (float) kv[q[j] & 0xF];
+                    y[32 * ib + j + 16] = dl * (float) kv[q[j] >> 4];
+                }
+            }
         } else {
             throw std::runtime_error("deq_k_row: type " + std::to_string(type));
         }
@@ -295,7 +311,7 @@ std::vector<uint8_t> k_to_q8(int type, const std::vector<uint8_t>& bytes, int nc
 bool g_dense_q8 = false;   // while the MTP layer loads: its K-quant dense matrices become Q8_0 (q4e's window kernels are Q8_0)
 
 // ggml-org's GGUF: dense matrices in BF16 or K-quants, which the window kernels read as Q8_0 (Unsloth's are Q8_0, but for the
-// MTP layer's K-quants: g_dense_q8 above, the same conversion)
+// MTP layer's K-quants: g_dense_q8 above, the same conversion); ISTA's IQ4_XS dense attention weights join them (15 Dec, M2b)
 std::vector<uint8_t> any_to_q8(int type, const std::vector<uint8_t>& bytes, int ncols);
 inline bool dense_as_q8(const std::string& n) {
     for (const char* x : {"ple_", "indexer", "_exps", "gate_inp", "token_embd"})
@@ -308,7 +324,8 @@ Mat mat(const GTensor& t, const std::vector<uint8_t>& bytes, int ncols) {
         q.type = G_Q8_0;
         return mat(q, k_to_q8((int) t.type, bytes, ncols), ncols);
     }
-    if ((t.type == G_BF16 || t.type == G_Q4_K || t.type == G_Q5_K || t.type == G_Q6_K) && ncols % 32 == 0 && dense_as_q8(t.name)) {
+    if ((t.type == G_BF16 || t.type == G_Q4_K || t.type == G_Q5_K || t.type == G_Q6_K || t.type == G_IQ4_XS) && ncols % 32 == 0 &&
+        dense_as_q8(t.name)) {
         GTensor q = t;
         q.type = G_Q8_0;
         return mat(q, any_to_q8((int) t.type, bytes, ncols), ncols);
@@ -397,8 +414,16 @@ void q8_0_row(const uint8_t* row, int n, float* y) {
         for (int l = 0; l < 32; ++l) y[32 * b + l] = d * (float) (int8_t) row[34 * b + 2 + l];
     }
 }
+// a BF16 row to floats: the bits shifted into an f32, exact (ISTA's token_embd is BF16, 15 Dec -- docs/IQ3_S_Q4E_PLAN.md M2b)
+void bf16_row(const uint8_t* row, int n, float* y) {
+    for (int i = 0; i < n; ++i) {
+        const uint32_t u = (uint32_t) (row[2 * i] | (row[2 * i + 1] << 8)) << 16;
+        std::memcpy(&y[i], &u, 4);
+    }
+}
 void table_row(int type, const uint8_t* row, int n, float* y) {
-    if (type == T_IQ4_NL) iq4nl_row(row, n, y);
+    if (type == T_BF16) bf16_row(row, n, y);
+    else if (type == T_IQ4_NL) iq4nl_row(row, n, y);
     else if (type == (int) G_Q5_0) q5_0_row(row, n, y);
     else if (type == (int) G_Q5_1) q5_1_row(row, n, y);
     else if (type == T_Q8_0) q8_0_row(row, n, y);
@@ -407,10 +432,7 @@ void table_row(int type, const uint8_t* row, int n, float* y) {
 // one row of any type in the file (BF16, F32, Q8_0, K-quants) as floats
 void row_f32(int st, const uint8_t* row, int ncols, float* f) {
     if (st == T_BF16) {
-        for (int i = 0; i < ncols; ++i) {
-            const uint32_t u = (uint32_t) (row[2 * i] | (row[2 * i + 1] << 8)) << 16;
-            std::memcpy(&f[i], &u, 4);
-        }
+        bf16_row(row, ncols, f);
     } else if (st == T_F32) {
         std::memcpy(f, row, (size_t) ncols * 4);
     } else if (st == T_Q8_0) {
@@ -773,25 +795,9 @@ void dispatch(int type, F&& f) {
         default: throw std::runtime_error("q4e: no kernel for type " + std::to_string(type));
     }
 }
-// IQ3_S superblocks (110 bytes: d | qs[64] | qh[8] | signs[32] | scales[4]) into q4e's 112 (qs | signs | qh | scales | d | pad 2,
-// q4e_iq.cuh): a quarter's bytes in aligned loads
-std::vector<uint8_t> repack_iq3s(const std::vector<uint8_t>& in) {
-    if (in.size() % 110) throw std::runtime_error("q4e: IQ3_S bytes not whole superblocks");
-    const size_t n = in.size() / 110;
-    std::vector<uint8_t> out(n * IQ3S_SB, 0);
-    for (size_t i = 0; i < n; ++i) {
-        const uint8_t* s = in.data() + 110 * i;
-        uint8_t* d = out.data() + IQ3S_SB * i;
-        std::memcpy(d + IQ3S_QS, s + 2, 64);
-        std::memcpy(d + IQ3S_SG, s + 74, 32);
-        std::memcpy(d + IQ3S_QH, s + 66, 8);
-        std::memcpy(d + IQ3S_SC, s + 106, 4);
-        std::memcpy(d + IQ3S_D, s, 2);
-    }
-    return out;
-}
-// the gate/up experts' types: the K-quants, IQ3_S / IQ4_XS (Unsloth's UD-Q3_K_XL, 12 Dec 2026), and ISTA's GSQ-RCO IQ3_S four
-// (15 Dec 2026: IQ2_XXS / IQ2_XS / IQ2_S / IQ1_M)
+// repack_iq3s is q4e_repack.hpp's (15 Dec, M2b: moved there so the host bit-match test runs the same function)
+// the gate/up experts' types: the K-quants, IQ3_S / IQ4_XS (Unsloth's UD-Q3_K_XL, 12 Dec 2026), and ISTA's GSQ-RCO IQ3_S five
+// (15 Dec 2026: IQ3_XXS / IQ2_XXS / IQ2_XS / IQ2_S / IQ1_M)
 template <class F>
 void dispatch_exp(int type, F&& f) {
     switch (type) {
@@ -801,6 +807,7 @@ void dispatch_exp(int type, F&& f) {
         case T_Q6_KX: f(std::integral_constant<int, T_Q6_KX>{}); break;
         case T_IQ3_S: f(std::integral_constant<int, T_IQ3_S>{}); break;
         case T_IQ4_XS: f(std::integral_constant<int, T_IQ4_XS>{}); break;
+        case T_IQ3_XXS: f(std::integral_constant<int, T_IQ3_XXS>{}); break;
         case T_IQ2_XXS: f(std::integral_constant<int, T_IQ2_XXS>{}); break;
         case T_IQ2_XS: f(std::integral_constant<int, T_IQ2_XS>{}); break;
         case T_IQ2_S: f(std::integral_constant<int, T_IQ2_S>{}); break;
@@ -1107,7 +1114,8 @@ void load_layer(Card& k, const GgufMin& g, Layer& L, int il, const std::vector<i
         L.gu_type = (int) ge.type;
         if (ue.type != ge.type) throw std::runtime_error("gate and up experts of different types");
         // Q6_K gate/up (UD-Q5_K_XL: 8 layers): superblocks padded to Q6K_SB like down's, as every expert kernel reads them; IQ3_S
-        // (UD-Q3_K_XL) moved into 112-byte superblocks (repack_iq3s), ISTA's IQ3_S four into theirs (repack_iq, 15 Dec 2026)
+        // (UD-Q3_K_XL) moved into 112-byte superblocks (repack_iq3s), ISTA's IQ3_S five into theirs (repack_iq, 15 Dec 2026;
+        // IQ4_XS's card layout is the file's, repack_iq returns it unchanged)
         // (12 Dec) Q6_K as T_Q6_KX unless Q4E_OFF=q6x: no pad, d apart (q6x_rows / q6x_down; ~0.4 GB a card in UD-Q5_K_XL)
         if (L.gu_type == T_Q6_K && q6x_on()) L.gu_type = T_Q6_KX;
         L.gu_rb = L.gu_type == T_Q6_KX ? ge.row_bytes() : L.gu_type == T_Q6_K ? (size_t) (N / 256) * Q6K_SB
@@ -1145,7 +1153,7 @@ void load_layer(Card& k, const GgufMin& g, Layer& L, int il, const std::vector<i
         if (L.gu_type == T_Q6_K) gb = pad_q6k(gb), ub = pad_q6k(ub);
         if (L.gu_type == T_Q6_KX) gb = q6x_rows(gb, N / 256), ub = q6x_rows(ub, N / 256);
         if (L.gu_type == T_IQ3_S) gb = repack_iq3s(gb), ub = repack_iq3s(ub);
-        else if (iqxt(L.gu_type)) gb = repack_iq(L.gu_type, gb), ub = repack_iq(L.gu_type, ub);   // ISTA's four (15 Dec 2026)
+        else if (iqxt(L.gu_type)) gb = repack_iq(L.gu_type, gb), ub = repack_iq(L.gu_type, ub);   // ISTA's five (15 Dec 2026); IQ4_XS's card layout is the file's, unchanged
         L.gate_e = upload(gb.data(), gb.size());
         L.up_e = upload(ub.data(), ub.size());
         if (L.d_type == T_Q6_K) db = pad_q6k(db);
@@ -1683,9 +1691,11 @@ struct Engine {
     std::vector<std::vector<Image>> sgeo = std::vector<std::vector<Image>>(1);
     bool p2p = false, use_graph = true;
     bool fold_ok = false;   // the fold can run: card to card, the token table registered for the cards
-    // the fold's token rows to f32 on the card (k_fold_emb: IQ4_NL, or Q6_K for UD-Q5_K_XL's table)
+    // the fold's token rows to f32 on the card (k_fold_emb: IQ4_NL, Q6_K for UD-Q5_K_XL's table, BF16 for ISTA's token_embd)
     void fold_emb(Card& kc, int T) {
         if (tok_embd->type == G_Q6_K) k_fold_emb<true><<<T, 256, 0, kc.st>>>(kc.d_tokt, tok_embd->row_bytes(), kc.f_tok, kc.m_e);
+        else if (tok_embd->type == G_BF16)
+            k_fold_emb<false, true><<<T, 256, 0, kc.st>>>(kc.d_tokt, tok_embd->row_bytes(), kc.f_tok, kc.m_e);
         else k_fold_emb<false><<<T, 256, 0, kc.st>>>(kc.d_tokt, tok_embd->row_bytes(), kc.f_tok, kc.m_e);
     }
     pf::Reader* pf = nullptr;   // prompts of more than pf_min tokens: all but the last in chunks (nullptr: Q4E_PF=0)
@@ -1753,10 +1763,11 @@ struct Engine {
         std::fprintf(stderr, "q4e: exchange through %s, %s\n", p2p ? "card to card (p2p)" : "page-locked host memory",
                      use_graph ? "one CUDA graph a card a token" : "no graphs");
         // the fold reads token rows on the card: the own copy of the token table page-locked and mapped (Q4E_FOLD=0: no fold).
-        // Its row reader takes IQ4_NL (Unsloth) and Q6_K (Unsloth's UD-Q5_K_XL, 12 Dec); another table (ggml-org's Q4_K token_embd):
-        // no fold
+        // Its row reader takes IQ4_NL (Unsloth), Q6_K (Unsloth's UD-Q5_K_XL, 12 Dec) and BF16 (ISTA's token_embd, 15 Dec);
+        // another table (ggml-org's Q4_K token_embd): no fold
         const char* fv = std::getenv("Q4E_FOLD");
-        if (tok_own && use_graph && (tok_embd->type == G_IQ4_NL || tok_embd->type == G_Q6_K) && !(fv && std::string(fv) == "0")) {
+        if (tok_own && use_graph && (tok_embd->type == G_IQ4_NL || tok_embd->type == G_Q6_K || tok_embd->type == G_BF16) &&
+            !(fv && std::string(fv) == "0")) {
             if (cudaHostRegister((void*) tok_data, tok_embd->nbytes, cudaHostRegisterMapped | cudaHostRegisterPortable) == cudaSuccess) {
                 for (auto& kc : k) {
                     CK(cudaSetDevice(kc.dev));
@@ -3194,7 +3205,7 @@ struct Engine {
                     else
                         k_w_moe_gu<TY><<<dim3(TMAX, blocks_for(TOPK * FFH, 2)), 256, 0, kc.st>>>(L.gate_e, L.up_e, L.gu_rb, L.gu_eb, kc.w_sel,
                                                                                              kc.w_mixed, kc.w_h, FFH, 2, kc.d_T);
-                } else if (s_T) {   // the IQ types (UD-Q3_K_XL's IQ3_S / IQ4_XS, ISTA's four since 15 Dec 2026): k_w_moe_gu3's rows,
+                } else if (s_T) {   // the IQ types (UD-Q3_K_XL's IQ3_S / IQ4_XS, ISTA's five since 15 Dec 2026): k_w_moe_gu3's rows,
                     // the grid capped as the K-quants' from Q4E_MOEWAVE_T;
                     // Q4E_IQ_RPW=1|2|4 rows a warp (default: 1 in windows of one token, 2 in bigger ones; 12 Dec, two P100: T 1 8.32 /
                     // 8.44 ms with 1 / 2, T 16 49.15 / 47.87; 4 spills), IQ3_S's grid in shared memory unless Q4E_OFF=iqsmem (the same

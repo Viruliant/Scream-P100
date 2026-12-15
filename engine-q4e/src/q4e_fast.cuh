@@ -22,6 +22,7 @@ constexpr int Q6X_SB = 208;
 template <> struct KSB<T_Q6_KX> { static constexpr int B = Q6X_SB; };
 template <> struct KSB<T_IQ3_S> { static constexpr int B = IQ3S_SB; };
 template <> struct KSB<T_IQ4_XS> { static constexpr int B = IQ4XS_SB; };
+template <> struct KSB<T_IQ3_XXS> { static constexpr int B = IQ3XXS_SB; };
 template <> struct KSB<T_IQ2_XXS> { static constexpr int B = IQ2XXS_SB; };
 template <> struct KSB<T_IQ2_XS> { static constexpr int B = IQ2XS_SB; };
 template <> struct KSB<T_IQ2_S> { static constexpr int B = IQ2S_SB; };

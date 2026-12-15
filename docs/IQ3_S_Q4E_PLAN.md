@@ -187,7 +187,7 @@ model_name kept for client continuity. **For M5**: the profile's `exe`
 is the old store path — after M4's `nix build .#q4e` it must point at the
 new build's `bin/q4e`.
 
-### M2b — Close the three type gaps  *(worktree of add_nix_support; safe beside the engine)* — pending go
+### M2b — Close the three type gaps  *(worktree of add_nix_support; safe beside the engine)* — done 2026-12-15
 
 The M5 dry run (15 Dec) crashed at load: `q4e serve: deq_k_row: type 23`, seconds
 after start, before any GPU allocation (nvtop showed the process, no VRAM). The
@@ -243,6 +243,64 @@ Verify: `iq2_bitmatch.cpp` extended — IQ3_XXS + IQ4_XS (+ IQ3_S) vs ggml's
 `dequantize_row_*`, bit-identical, 10 superblocks each; `iq3s_gguf_test.cpp`
 expectations extended (IQ3_XXS=16, IQ4_XS=10); `nvcc -O0 -arch=sm_60 -c
 q4e.cu` 0 errors. One commit.
+
+Outcome (done 2026-12-15, one commit on add_nix_support):
+
+- **A — IQ4_XS dense**: `deq_k_row` gained the `T_IQ4_XS` branch (host port of
+  `dequantize_row_iq4_xs`, the same roundings: `ls = ((scales_l[ib/2] >>
+  4*(ib%2)) & 0xf) | (((scales_h >> 2*ib) & 3) << 4)`, `dl = d*(ls-32)`,
+  `kvalues_iq4nl`). Two routing fixes the trace above did not show: `ssm_out`
+  and `attn_output` go through `mat()`, not `any_to_q8`, so `mat`'s
+  dense→Q8_0 condition gained `G_IQ4_XS` (else raw upload, "no kernel for
+  type 23" at `mv()`); and M2's `repack_iq` catch-all would have thrown on
+  type 23 at the load of UD-Q3_K_XL's IQ4_XS *experts* (the 12 Dec code
+  uploaded them as-is) — `repack_iq` now returns type 23 unchanged (the file
+  layout is the card layout).
+- **B — IQ3_XXS experts**: full 7th-IQ-type support. `T_IQ3_XXS = 18` in the
+  enum + `iqxt`; card stride **112 B** — `qs[64] | aux[32] | d | pad 14`,
+  16-aligned, uint4 loads, the IQ3_S precedent (the file's 98 B = d +
+  `qs[96]`, `qs[64..95]` the 8 aux32 words); `repack_iq3_xxs` + dispatcher
+  case 18; branches in `iq_qload`/`iq_qdot`(+SG)/`iq_blk32`/`dotq2`/`kq_load`/
+  `kq_dot`/`iq_load`/`iq_dec`/`dispatch_exp` (`dispatch_dn` routes via
+  `iqxt`, so blk.15/35's down experts come along); `KSB`/`KQ` specializations;
+  the G3 shared-grid optimization extended (256 entries, 1 KB a block);
+  `g_iq3xxs_grid[256]` generated. Census re-verified with `iq3s_tsv`: 16
+  tensors = 14 gate/up (blocks 8, 9, 11, 12, 13, 18, 37) + 2 down (15, 35).
+- **C — BF16 table rows**: `bf16_row` (bits shifted into an f32, exact —
+  `row_f32`'s BF16 branch refactored onto it) + the `table_row` branch, so
+  `emb_row` serves ISTA's BF16 `token_embd` (and any BF16 PLE, though the
+  user decision keeps Unsloth's IQ4_NL). The fold keeps its fast path:
+  `k_fold_emb` gained the `BF` template branch (`bf2f`, q4e_kern.cuh),
+  `fold_emb` dispatches on `G_BF16`, and the page-lock registration accepts
+  BF16 — no exclusion, no silent-garbage path.
+- **D — run-script fail-fast**: the health-wait loop checks the server pid
+  every second (`kill -0` + the zombie state via `/proc/$PID/stat` — `run.sh`
+  `exec`s server.py, so the pidfile pid is the server itself) and dies with
+  the log's tail when it is gone, instead of waiting out 900 s. Tested:
+  exited-unreaped / live / reaped / nonexistent all classify correctly.
+- **IQ3_S bit-match (the in-scope extra)**: `repack_iq3s` moved from q4e.cu
+  to `q4e_repack.hpp` and `g_iq3s_grid` from q4e_iq.cuh to the generated
+  `q4e_iq2.cuh` (value-identical to the old hand table, verified entry by
+  entry) so the test runs the real repack and checks the real grid; the
+  harness now carries verbatim `dequantize_row_iq3_xxs` / `_iq3_s` /
+  `_iq4_xs` and the card decoders for all three. One finding from the
+  exhaustive `iq3_signed` check: the trick is exact only within the int8
+  range (±mag representable, no carry), so the check covers mags 1..127 and
+  asserts both grids' bytes stay inside 1..127 (they are 1..15 and 4..62).
+
+Evidence (all rerun for this commit):
+
+- `iq2_bitmatch`: **OK: 7 types, 10 superblocks each, bit-identical**
+  (IQ2_XXS / IQ2_XS / IQ3_XXS / IQ3_S / IQ2_S / IQ4_XS / IQ1_M; grids
+  byte-identical to ggml's, repack layouts + pad bytes checked, card decodes
+  vs ggml's dequantizers memcmp-equal on zero / all-ones / f16-edge / random
+  superblocks).
+- `iq3s_gguf_test`: **OK: 912 tensors; IQ1_M=2 IQ2_XXS=4 IQ2_XS=2 IQ2_S=5
+  IQ3_XXS=16 IQ4_XS=10; PLE found** (want-list extended to 19 tensors over
+  the six types).
+- `nvcc -O0 -std=c++17 -arch=sm_60 -c q4e.cu`: **0 errors** (4 m 10 s; the
+  only warnings are the pre-existing `-Wterminate` ones in
+  `q4e_pf_read.cuh`, untouched here).
 
 ### M2c — GSQ/RCO shape audit: the GGUF vs the code  *(read-only, safe beside the engine)* — done 2026-12-15
 
