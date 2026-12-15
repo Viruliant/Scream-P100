@@ -31,6 +31,11 @@ GTypeInfo gtype_info(uint32_t t) {
         case G_Q6_K: return {256, 210};
         case G_IQ4_NL: return {32, 18};
         case G_IQ3_XXS: return {256, 98};
+        // ISTA's GSQ-RCO IQ3_S expert tensors; sizes per the static_asserts in third_party/llama.cpp/ggml/src/ggml-common.h
+        case G_IQ2_XXS: return {256, 66};   // blk.0/2 gate/up experts
+        case G_IQ2_XS: return {256, 74};    // blk.3 gate/up experts
+        case G_IQ2_S: return {256, 82};     // blk.2 down, blk.4/22 gate/up experts
+        case G_IQ1_M: return {256, 56};     // blk.1 gate/up experts
         case G_NVFP4: return {64, 36};
     }
     throw std::runtime_error("gguf_min: tensor type " + std::to_string(t) + " is not known here");

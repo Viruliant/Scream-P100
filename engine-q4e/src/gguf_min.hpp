@@ -11,12 +11,12 @@
 namespace q4e {
 
 enum GType : uint32_t {
-    G_F32 = 0, G_F16 = 1, G_Q4_0 = 2, G_Q5_0 = 6, G_Q5_1 = 7, G_Q8_0 = 8, G_Q4_K = 12, G_Q5_K = 13, G_Q6_K = 14, G_IQ3_XXS = 18, G_IQ4_NL = 20, G_IQ3_S = 21, G_IQ4_XS = 23, G_BF16 = 30,
+    G_F32 = 0, G_F16 = 1, G_Q4_0 = 2, G_Q5_0 = 6, G_Q5_1 = 7, G_Q8_0 = 8, G_Q4_K = 12, G_Q5_K = 13, G_Q6_K = 14,
+    G_IQ2_XXS = 16, G_IQ2_XS = 17, G_IQ3_XXS = 18, G_IQ4_NL = 20, G_IQ3_S = 21, G_IQ2_S = 22, G_IQ4_XS = 23, G_IQ1_M = 29, G_BF16 = 30,
     G_I32 = 26, G_NVFP4 = 40,
 };
 struct GTypeInfo { int block, bytes; };
 GTypeInfo gtype_info(uint32_t t);   // throws on a type this reader does not know
-
 struct GTensor {
     std::string name;
     uint32_t type = 0;
@@ -35,6 +35,7 @@ public:
     GgufMin& operator=(const GgufMin&) = delete;
     const GTensor& t(const std::string& name) const;   // throws when missing
     const GTensor* find(const std::string& name) const;
+    const std::map<std::string, GTensor>& all_tensors() const { return tensors_; }   // read-only, for tests
     int64_t i(const std::string& key) const;
     double f(const std::string& key) const;
     const std::string& s(const std::string& key) const;
