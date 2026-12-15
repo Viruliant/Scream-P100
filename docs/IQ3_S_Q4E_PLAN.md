@@ -302,6 +302,33 @@ Evidence (all rerun for this commit):
   only warnings are the pre-existing `-Wterminate` ones in
   `q4e_pf_read.cuh`, untouched here).
 
+M5's first window attempt (15 Dec, ~16:00) then exposed one more site, and
+the audit closed it:
+
+- The engine **loaded ISTA's IQ3_S clean** (ready in 65 s, context 786432 —
+  gap A's fix held: no `deq_k_row: type 23`), but the **first request** threw
+  `q4e-pf: experts of type 18` — `kq_dispatch` (`q4e_pf_read.cuh:62`), the
+  prefetch reader's own expert dispatch, feeds `MoeGU`/`MoeDown` and had M2's
+  four ISTA types but not 18. The chat template pushes the prompt past
+  `pf_min`, the reader took the prefill's experts, and the request died with
+  0 tokens (`finish_reason=None`). The M2c coverage matrix traced load paths
+  and tensor-type paths but missed this runtime dispatch — the lesson: every
+  `switch` on a type is a dispatch site, load or not.
+- Fix: `case T_IQ3_XXS` in `kq_dispatch`. The downstream was already ready —
+  `MoeGU`/`MoeDown` route through `kq_load`/`kq_dec`, which dispatch on
+  `iqxt` into the `iq_load`/`iq_dec` branches M2b added (and the 112-byte
+  card stride keeps every pf load 16-aligned).
+- Exhaustive sweep after the fix: every type-throwing site in the engine
+  (`gtype_info`, `f32_of`, `deq_k_row`, `dispatch`, `dispatch_exp`,
+  `kq_dispatch`, `repack_iq`) and every `switch` on a type checked — `kq_
+  dispatch` was the last gap. Census re-checked for the next-likely sites:
+  `output.weight` Q6_K (dispatch ✓), MTP `blk.40` experts Q4_K (✓), the
+  diverse `attn_output` types (Q5_K/Q8_0/Q6_K/IQ4_XS/Q4_K — all through
+  `mat()` ✓).
+- Evidence: `nvcc -O0 -arch=sm_60 -c q4e.cu` **0 errors** again (4 m 18 s).
+  The user's rollback (80d2d60, old engine) serves again in the same window:
+  "George Washington" ✓.
+
 ### M2c — GSQ/RCO shape audit: the GGUF vs the code  *(read-only, safe beside the engine)* — done 2026-12-15
 
 Requirement (user, 15 Dec): shapes follow ISTA's IQ3_S as closely as possible —

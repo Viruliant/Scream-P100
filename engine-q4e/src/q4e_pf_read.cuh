@@ -67,6 +67,7 @@ void kq_dispatch(int type, F&& f) {
         case T_Q6_KX: f(std::integral_constant<int, T_Q6_KX>{}); break;   // the experts' Q6_K without the pad
         case T_IQ3_S: f(std::integral_constant<int, T_IQ3_S>{}); break;   // UD-Q3_K_XL's gate/up experts
         case T_IQ4_XS: f(std::integral_constant<int, T_IQ4_XS>{}); break;
+        case T_IQ3_XXS: f(std::integral_constant<int, T_IQ3_XXS>{}); break;   // ISTA's GSQ-RCO IQ3_S (15 Dec 2026; M5's first request exposed this site)
         case T_IQ2_XXS: f(std::integral_constant<int, T_IQ2_XXS>{}); break;   // ISTA's GSQ-RCO IQ3_S (15 Dec 2026)
         case T_IQ2_XS: f(std::integral_constant<int, T_IQ2_XS>{}); break;
         case T_IQ2_S: f(std::integral_constant<int, T_IQ2_S>{}); break;
