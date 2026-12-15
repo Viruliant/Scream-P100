@@ -29,6 +29,9 @@ evidence recorded.
   - IQ2_XS (17): `blk.3.ffn_{gate,up}_exps.weight`
   - IQ2_S  (22): `blk.2.ffn_down_exps.weight`, `blk.4.ffn_{gate,up}_exps.weight`,
     `blk.22.ffn_{gate,up}_exps.weight`
+  (Scope superseded by the M2c census below: also 16 IQ3_XXS expert tensors,
+  10 IQ4_XS dense attention tensors and a BF16 `token_embd.weight` — the
+  three M2b gaps. The list above is what M1/M2 were built against.)
 - MTP: `blk.40.*` (30 tensors, incl. `nextn.*` and the BF16 indexer
   projections) is entirely Q4_K/F32/BF16 — all types q4e already supports.
   `--mtp nextn` needs no `Q4E_MTP_BLOB` grafting.
@@ -184,6 +187,128 @@ model_name kept for client continuity. **For M5**: the profile's `exe`
 is the old store path — after M4's `nix build .#q4e` it must point at the
 new build's `bin/q4e`.
 
+### M2b — Close the three type gaps  *(worktree of add_nix_support; safe beside the engine)* — pending go
+
+The M5 dry run (15 Dec) crashed at load: `q4e serve: deq_k_row: type 23`, seconds
+after start, before any GPU allocation (nvtop showed the process, no VRAM). The
+M2c census below shows **three** gaps, not one:
+
+- **A — IQ4_XS (23) as dense weights** (10 attention tensors:
+  `blk.{0,1,30,32,34,37}.attn_qkv_gate`, `blk.3.attn_q`, `blk.27.attn_output`,
+  `blk.0.ssm_out`). Path traced: `any_to_q8(23)` → `row_f32` → `deq_k_row` →
+  throw (`q4e.cu:272`; the nameless message matches the crash). Fix: a
+  `T_IQ4_XS` branch in `deq_k_row` — host port of ggml's
+  `dequantize_row_iq4_xs` (`ggml-quants.c:2743`; block 136 B = d + scales_h +
+  `scales_l[4]` + `qs[128]`, `ls = ((scales_l[ib/2] >> 4*(ib%2)) & 0xf) |
+  (((scales_h >> 2*ib) & 3) << 4)`, `dl = d*(ls-32)`, values through
+  `kvalues_iq4nl`, already in the engine for IQ4_NL). Routing needs no change:
+  both `any_to_q8` and `row_f32` already fall through to `deq_k_row`.
+- **B — IQ3_XXS (18) as experts** (16 tensors: `blk.{8,9,11,12,13,18,37}.ffn_
+  {gate,up}_exps`, `blk.{15,35}.ffn_down_exps`). No `T_IQ3_XXS` in the engine
+  at all — `iqxt` (`q4e_kern.cuh:25`) omits 18, `dispatch_exp` would throw
+  `q4e.cu:808`. Fix: full 7th-IQ-type support — enum + `iqxt`,
+  `g_iq3xxs_grid[256]` (uint32, `ggml-common.h:1017`; added to
+  `gen_iq2_tables.py`; `ksigns_iq2xs` already generated), branches in
+  `iq_qload`/`iq_qdot`/`iq_blk32`/`dotq2`/`kq_load`/`kq_dot`/`iq_load`/
+  `iq_dec`/`dispatch_exp`+`dn`, repack layout in `q4e_repack.hpp` (98 B blocks
+  = d + `qs[96]`, card stride to follow the kernel load widths as in M2, 8- or
+  16-aligned), decode per `ggml-quants.c:2575`: per 32-block, `aux32` = u32 at
+  `qs+64+4*ib32`, `db = d*(0.5f + (aux32>>28))*0.5f`, signs
+  `ksigns_iq2xs[(aux32 >> 7*l) & 127]`, values `db * iq3xxs_grid[qs[2l(+1)]]`.
+  Reference device kernel: `engine/src/p100_iq_gemm.cuh` TY==18 (the source M2
+  used for 16/22/29). Geometry from the census: gate/up rows 784 B = 8×98,
+  down rows 196 B = 2×98.
+- **C — BF16 table rows** (found by the M2c audit, not by the crash): ISTA
+  keeps `token_embd.weight` in BF16 ([2048, 248320], 1.02 GB — full precision,
+  a deliberate RCO choice). The engine's table paths assume quantized tables:
+  `table_row` (`q4e.cu:400-406`) falls through to `deq_k_row` → throw on the
+  first token (`emb_row`, `q4e.cu:4161-4172`; the PLE lookup at `q4e.cu:4156`
+  shares `table_row`), and `fold_emb`/`k_fold_emb`
+  (`q4e.cu:1686-1690`, `q4e_win.cuh:4779`) is a binary Q6_K-or-IQ4_NL
+  assumption — BF16 would decode as IQ4_NL, silent garbage, were the fold to
+  run. Fix: BF16 branch in `table_row` and in `k_fold_emb` (or exclude BF16
+  from the fold and from the graph registration, `q4e.cu:1759`). The PLE table
+  stays IQ4_NL (M0; user decision in M2c), so its path is unaffected.
+- **D — run-script fail-fast**: `run_iq3s_Qwen4_35b.sh`'s health-wait loop
+  checks the server pid each second and dies immediately with the log tail
+  pointer when it is gone (the dry run burned ~10 min waiting on a dead
+  server).
+
+Also in scope: extend the bit-match harness to **IQ3_S (21)** — the dominant
+expert type (91 tensors) has no recorded q4e bit-match (it predates the M2
+harness; ported from `p100_iq_gemm.cuh`). Same harness, same edge blocks —
+cheap insurance that GSQ's dominant quantization is bit-exact.
+
+Verify: `iq2_bitmatch.cpp` extended — IQ3_XXS + IQ4_XS (+ IQ3_S) vs ggml's
+`dequantize_row_*`, bit-identical, 10 superblocks each; `iq3s_gguf_test.cpp`
+expectations extended (IQ3_XXS=16, IQ4_XS=10); `nvcc -O0 -arch=sm_60 -c
+q4e.cu` 0 errors. One commit.
+
+### M2c — GSQ/RCO shape audit: the GGUF vs the code  *(read-only, safe beside the engine)* — done 2026-12-15
+
+Requirement (user, 15 Dec): shapes follow ISTA's IQ3_S as closely as possible —
+GSQ (Gumbel-Softmax quantization) + RCO (Riemannian-constrained bit allocation)
+is why this quant beats Unsloth's Q4_K on perplexity; the per-tensor type map
+**is** the design, so the engine must consume it bit-exactly and never
+renormalize. Review: every tensor's GGUF name/dims/type/row_bytes vs the
+engine's load paths, geometry and decode assumptions.
+
+Method: `nix/q4e_test/iq3s_tsv.cpp` (census via `gguf_min`: name, type, dims,
+row_bytes, nbytes per tensor, every shard beside the given one) over ISTA's
+shards and Unsloth's Q4_K_XL shards; `nix/q4e_test/iq3s_shape_diff.py`
+compares. Both committed with this section; outputs below.
+
+Findings:
+
+1. **Shapes are 100% identical.** 912 tensors on both sides, same name set,
+   **0 dim mismatches** (row_bytes differ on 264 = the re-typed tensors minus
+   `blk.1.ple_conv1d` BF16→F16, same row size). RCO re-typed **265 of 912**
+   tensors and changed no shape: the engine's geometry — proven by the running
+   Q4_K_XL engine on these very dims — transfers as-is. The only delta is type
+   coverage. ISTA's design is "same model, re-allocated bits", so shapes need
+   no adaptation at all; the engine's job is type-exact decode.
+2. **The RCO map** (ISTA type × count): F32×335 (norms, gates, ssm state),
+   Q8_0×286 (shared experts, hyperconnections), Q4_K×29, Q5_K×39, Q6_K×14
+   (dense attention + MTP `blk.40`), IQ3_S×91 (most experts), IQ3_XXS×16,
+   IQ2_XXS×4, IQ2_XS×2, IQ2_S×5, IQ1_M×2 (the rest), IQ4_XS×10 (attention:
+   qkv_gate×6, attn_q×2, attn_output, ssm_out), BF16×78 (indexer, ple
+   projections, attn_k/v in 10 layers, token_embd), IQ4_NL×1 (PLE via the M0
+   symlink; ISTA ships it BF16). Vs Unsloth, the 265 re-types include
+   (IQ3_S←Q4_K/Q5_K/Q6_K)×91, (BF16←Q8_0)×52, (IQ4_XS←Q8_0)×10,
+   (IQ3_XXS←Q4_K/Q5_K/Q6_K)×16, (BF16←IQ4_NL)×1 (token_embd), (BF16←F16)×1.
+   Low-bit experts sit in blocks {0,1,2,3,4,8,9,11,12,13,15,18,22,35,37} —
+   RCO's per-block, per-tensor sensitivity allocation (`iq3s_shape_diff.py`
+   prints the full map).
+3. **ISTA keeps embeddings at full precision** — a design choice to honor, not
+   a defect: `token_embd.weight` BF16 (1.02 GB; Unsloth: IQ4_NL), the PLE
+   table BF16 (40.96 GB, shard 2, "ships separately, by design"),
+   `blk.1.ple_conv1d` BF16 (Unsloth: F16).
+4. **Gaps found → M2b**: IQ4_XS dense ×10 (the M5 crash), IQ3_XXS experts ×16
+   (the next crash), BF16 table rows (first-token throw — and `fold_emb`'s
+   binary Q6_K-or-IQ4_NL assumption is exactly the kind of hidden family
+   assumption this audit exists to catch). No other gaps: every ISTA type has
+   a path after M2b — dense BF16 via `mat`→`any_to_q8`→`row_f32`
+   (`q4e.cu:311`, `dense_as_q8` excludes verified), indexer BF16 via the
+   explicit branch (`q4e.cu:1026`), ple_key/value BF16 skipped from the F32
+   copies on purpose (`q4e.cu:1047-1050`), ple_conv1d via `f32_of` (has a
+   BF16 branch).
+5. **The one data deviation — PLE table, user decision 2026-12-15**: ISTA
+   ships the 20.5B-param PLE ("n-gram") table in BF16 (40.96 GB); q4e runs
+   Unsloth's IQ4_NL version (11.52 GB, the M0 symlink, r = 0.997103 vs the
+   BF16 original, M0). Keeping IQ4_NL is deliberate: the BF16 table will not
+   fit resident beside the weights, and the room is needed for more context
+   and sub-agents later. Everything else is ISTA's file, consumed as-is.
+6. **Coverage matrix** (ISTA type → engine path → bit-match): dense F32/BF16/
+   Q8_0/Q4_K/Q5_K/Q6_K ✓ (`mat`/`any_to_q8`/`row_f32`/`f32_of`); IQ4_XS ✗→
+   M2b-A. Experts IQ2_XXS/IQ2_XS/IQ2_S/IQ1_M ✓ bit-identical (M2); IQ3_S in
+   the engine, no recorded bit-match → M2b extends; IQ3_XXS ✗→M2b-B. Tables
+   IQ4_NL ✓ (`iq4nl_row` + `k_fold_emb`); Q5_0/Q5_1/Q6_K ✓; BF16 ✗→M2b-C.
+   Design-fidelity rule going forward: every decoder dispatches on the
+   tensor's own type from the file (`any_to_q8`/`repack_iq`/`table_row` all
+   do) — nothing may assume a family's type or renormalize values.
+
+Commit: this section + M2b + `iq3s_tsv.cpp`/`iq3s_shape_diff.py`.
+
 ### M4 — Full build  *(user-windowed)*
 
 Work: `nix build .#q4e`. Two options, user picks:
@@ -227,5 +352,6 @@ Commit: `docs: IQ3_S on q4e — outcome`
 | IQ2_XS layout subtleties (bq2m grids) | ggml source in-tree + strata CPU reference + M2 host bit-match before any GPU work |
 | Expert-kernel layout assumptions (repack) | follow the IQ3_S path; compile + host-math checks; M5 is the proof |
 | Tables differ (identity check fails) | Q8_0 fallback: 20.3 GiB download, `q8_0_row` already exists |
+| BF16 token table (M2c find): `table_row` throws, `fold_emb` misdecodes | M2b-C: BF16 branches in `table_row`/`k_fold_emb` + bit-match |
 | Build OOM beside the engine | M4 windowed by default (option b) |
 | M5 interrupts this session | user times it; rollback command recorded in M3's commit |
