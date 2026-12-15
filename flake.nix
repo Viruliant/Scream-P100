@@ -32,7 +32,7 @@
         let pkg = pkgs.callPackage ./nix/package.nix { };
         in builtins.removeAttrs pkg [
           "override" "overrideDerivation" "mkEngine" "mkQ4e"
-          "q4eProtocolTest"
+          "q4eProtocolTest" "cudaSet"
         ];
     in
     {
@@ -53,11 +53,12 @@
         let pkg = pkgs.callPackage ./nix/package.nix { };
         in {
           default = pkgs.mkShell {
-            # the toolchains both build.sh scripts want, the pinned llama.cpp headers and python for
-            # the engines' own tests; the engines themselves are `nix build`, not something this
-            # shell compiles
+            # The same CUDA 12.9 the nix builds use (nix/package.nix's cudaSet): `cudaPackages` is
+            # nixpkgs' newest set, 13.5 today, whose nvcc refuses sm_60 — setup.sh's picture encoder
+            # would die on it (scripts/toolchain.sh, "a 12.x toolkit is needed"). The merged toolkit
+            # root is the CUDA= that scripts/toolchain.sh wants; its bin/ has nvcc 12.9.
             packages = with pkgs;
-              [ bash cmake ninja git diffutils python3 cudaPackages.cuda_nvcc ]
+              [ bash cmake ninja git diffutils python3 pkg.cudaSet.cudatoolkit pkg.cudaSet.cuda_nvcc ]
               ++ [ pkg.engine.passthru.llamaCpp pkg.q4eMock ];
             shellHook = ''
               # build.sh's variables, from the same sources the nix build uses
@@ -65,7 +66,11 @@
               export LLAMA_COMMIT=${pkg.engine.passthru.llamaCppCommit}
               export STRATA_CUDA_ARCH=${pkg.engine.passthru.cudaArch}
               export Q4E_ARCH=${pkg.q4e.passthru.arch or "sm_60"}
-              export CUDACXX=$(command -v nvcc)
+              # CUDA=<toolkit root> and HOSTCXX, as scripts/toolchain.sh's pick_toolchain takes them:
+              # nvcc 12.9's own host compiler (gcc 14), not the shell's (g++ 16 today)
+              export CUDA="${pkg.cudaSet.cudatoolkit}"
+              export HOSTCXX="${pkg.cudaSet.backendStdenv.cc}/bin/g++"
+              export CUDACXX="$CUDA/bin/nvcc"
               echo "Scream P100 dev shell: q4e and strata-split-2's toolchains"
               echo "  nvcc: $(nvcc --version | tail -1)"
               echo "  strata-split's llama.cpp headers: STRATA_GGML_DIR=$STRATA_GGML_DIR ($LLAMA_COMMIT)"

@@ -73,9 +73,12 @@ branch's `nix/new_tests`:
 where every script looks by default (`SCREAM_MODELS`, or `--models DIR`). See
 [nix/q4e_test/README.md](nix/q4e_test/README.md).
 
-`nix develop` gives cmake, ninja, nvcc, git, python3, the pinned llama.cpp headers and `q4e-mock`,
-with `STRATA_GGML_DIR`, `LLAMA_COMMIT`, `STRATA_CUDA_ARCH` and `Q4E_ARCH` set, so `bash build.sh`,
-`bash engine-q4e/build.sh` and the nix builds see the same tree.
+`nix develop` gives cmake, ninja, nvcc **12.9** (`pkg.cudaSet.cudatoolkit`'s `bin/`, on PATH), git,
+python3, the pinned llama.cpp headers and `q4e-mock`, with `STRATA_GGML_DIR`, `LLAMA_COMMIT`,
+`STRATA_CUDA_ARCH`, `Q4E_ARCH`, `CUDA` (the merged 12.9 toolkit root) and `HOSTCXX` (nvcc 12.9's
+own g++, gcc 14) set — so `scripts/toolchain.sh`'s `pick_toolchain` passes and `bash build.sh`,
+`bash engine-q4e/build.sh`, `setup.sh` and the nix builds all see the same tree. `nix develop`'s
+`cudaPackages` would be nixpkgs' newest set (13.5, whose nvcc refuses sm_60); it is not used.
 
 ## What is not here
 

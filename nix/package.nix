@@ -330,6 +330,10 @@ in
 rec {
   inherit mkEngine mkQ4e;
 
+  # The CUDA 12.9 package set every build here uses, so `nix develop` can put the same toolkit on
+  # PATH (flake.nix's devShells). Not a package: the flake filters it out.
+  inherit cudaSet;
+
   # -- q4e: the priority ----------------------------------------------------
   # Qwen4-35B-A3B's engine since 8 Dec 2026, so .#default is q4e; `nix run .#q4e` and the NixOS
   # module install it. engine-q4e/serve/test_protocol.py runs against q4e-mock, no GPU needed.
