@@ -1,0 +1,12 @@
+BF16  /home/5dd578ff/shared/models/gsq-rco/ngram/Qwen4-35B-A3B-ngram-BF16.gguf
+      per_layer_token_embd.weight dims=[128, 160003584] type=30 (30=BF16) offset=192 ver=3
+IQ4NL /home/5dd578ff/shared/models/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf
+      per_layer_token_embd.weight dims=[128, 160003584] type=20 (20=IQ4_NL) offset=192 ver=3
+q4e row semantics: 160003584 rows x 128 elems; BF16 row 256 B, IQ4_NL row 72 B
+comparing 65529 seeded rows (seed=20261215)
+pooled over 65529x128 = 8387712 elems:
+  pearson r        = 0.997103   (pass > 0.99)
+  median rel err   = 0.0913   (pass < 0.10)
+  RMS err          = 0.01876  (BF16 row RMS 0.2464, nRMSE 0.0761)
+  per-row r: min 0.9951, p1 0.9961, median 0.9971
+VERDICT: IDENTICAL WEIGHTS -- IQ4_NL shard-2 symlink is safe
