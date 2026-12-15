@@ -1,4 +1,17 @@
-# Nix support
+# Nix Quick Start
+
+`git clone` this repo then:
+
+```bash
+# download with
+cd /path/to/Scream-P100 && nix develop --command ./nix/q4e_test/get_qwen4_35b.sh /path/to/save/model
+# run with
+cd /path/to/Scream-P100 && nix develop --command ./nix/q4e_test/run_q4e.sh       /path/to/save/model
+# cleanly end with:
+cd /path/to/Scream-P100 && nix develop --command ./nix/q4e_test/end_service.sh
+```
+
+## Details
 
 `flake.nix` calls `nix/package.nix`, which builds and installs this tree's engines with nix: **q4e**,
 our own engine for Qwen4-35B-A3B (the priority), and **strata-split-2**, the split engine. Each
@@ -64,12 +77,12 @@ branch's `nix/new_tests`:
 
 | | |
 |---|---|
-| `get_qwen4_35b.sh` | `setup.sh --model qwen4_35b --engine q4e --models /home/5dd578ff/shared/models` — Strata's server, the model, the tokenizer, both run configs; the nix-built q4e is linked where `setup.sh` looks for it |
+| `get_qwen4_35b.sh` | `setup.sh --model qwen4_35b --engine q4e --models /path/to/save/model` — Strata's server, the model, the tokenizer, both run configs; the nix-built q4e is linked where `setup.sh` looks for it |
 | `run_q4e.sh` | starts the server in the background, waits for `/health`, asks the smoke question |
 | `end_service.sh` | stops it and checks the cards with `nvidia-smi` |
 | `protocol_test.sh` | q4e's engine line protocol against `q4e-mock`: no GPU, no model, a few seconds |
 
-**The models have to be in `/home/5dd578ff/shared/models`** for any of them to run fast; that is
+**The models have to be in `/path/to/save/model`** for any of them to run fast; that is
 where every script looks by default (`SCREAM_MODELS`, or `--models DIR`). See
 [nix/q4e_test/README.md](nix/q4e_test/README.md).
 
