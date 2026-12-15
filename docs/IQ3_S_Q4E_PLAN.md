@@ -90,7 +90,7 @@ committed under `nix/q4e_test/`.
 
 Commit: `2157fe1` — q4e IQ3_S: M0 — PLE table identity: same weights, shard 2 = Unsloth IQ4_NL
 
-### M1 — The reader accepts all 912 tensors  *(host-only, no engine impact)*
+### M1 — The reader accepts all 912 tensors  *(host-only, no engine impact)* — done 2026-12-15
 
 Work:
 - `gguf_min.hpp`: add `G_IQ2_XXS = 16, G_IQ2_XS = 17, G_IQ2_S = 22, G_IQ1_M = 29`.
@@ -113,7 +113,12 @@ Expected: `OK: 911 tensors; IQ1_M=2 IQ2_XXS=4 IQ2_XS=2 IQ2_S=5; PLE <found|absen
 
 Commit: `q4e: the GGUF reader knows IQ1_M/IQ2_XXS/IQ2_XS/IQ2_S (ISTA's IQ3_S), host test`
 
-### M2 — Device dequant kernels for the 4 types  *(code + light checks; GPU proof in M4/M5)*
+Outcome (a7e06bc): 912 tensors (911 + PLE), the 13 expert tensors with the
+right types and dims, census IQ1_M=2 IQ2_XXS=4 IQ2_XS=2 IQ2_S=5, PLE
+[128,160003584] IQ4_NL row_bytes=72 11.52 GB, blk.40.* = 30 tensors —
+`OK: 912 tensors; IQ1_M=2 IQ2_XXS=4 IQ2_XS=2 IQ2_S=5; PLE found`.
+
+### M2 — Device dequant kernels for the 4 types  *(code + light checks; GPU proof in M4/M5)* — done 2026-12-15
 
 Work:
 - `q4e_kern.cuh`: add `T_IQ2_XXS = 16, T_IQ2_XS = 17, T_IQ2_S = 22, T_IQ1_M = 29`.
@@ -138,7 +143,22 @@ Verify:
 
 Commit: `q4e: device dequant for IQ1_M/IQ2_XXS/IQ2_XS/IQ2_S, expert dispatch (ISTA IQ3_S)`
 
-### M3 — Shard 2 (PLE table) wiring + launch profile  *(safe)*
+Outcome (5fb916f): all four types decoded end to end — win path, first-
+version dot, fast path, pf path, dispatch, repack (`q4e_repack.hpp`:
+IQ2_XXS 72 B, IQ2_XS 80 B, IQ2_S 88 B, IQ1_M 64 B card strides).
+`nix/q4e_test/iq2_bitmatch.cpp`: grids byte-identical to ggml's tables,
+sign trick exhaustive (all 256 sign bytes × 36 magnitudes), 10
+superblocks per type (zero, all-ones, 8 f16-edge d's with random bodies)
+bit-identical vs ggml's `dequantize_row_*` — `OK: 4 types, 10
+superblocks each, bit-identical`. Found + fixed on the way: `g_iq1s`
+declared [2048] holding 16384 int8; IQ2_S quarter stride 16q → 8q;
+IQ2_XS quarter word selection → `(l < 2 ? wa : wb)`; iq_dec's IQ3_S
+catch-all `else` → `else if constexpr`. Compile check: full
+`nvcc -O0 -arch=sm_60 -c q4e.cu` (the build's one CUDA TU, every new
+kernel path instantiated): 0 errors, the two -Wterminate warnings
+pre-existing in the profiler.
+
+### M3 — Shard 2 (PLE table) wiring + launch profile  *(safe)* — done 2026-12-15
 
 Work:
 - Shard-2 symlink: **already in place from M0** —
@@ -153,6 +173,16 @@ Verify: M1's test rerun now reports the PLE table found across both shards,
 with type, dims and `row_bytes`; profile `diff` shows only intended changes.
 
 Commit: `q4e IQ3_S: M3 — shard-2 PLE wiring + launch profile`
+
+Outcome (e382bcb): M1's test rerun over shard 1 + the M0 symlink reports
+PLE [128,160003584] type=20 (IQ4_NL) **row_bytes=72**, 11.52 GB, census
+as in M1 — `OK: 912 tensors; ...; PLE found`. `profile/iq3s_profile.json`
+committed: a copy of the live profile with exactly two lines changed
+(`vision.model` + `--native` → `gsq-rco/…IQ3_S-00001-of-00002.gguf`);
+the live `profile.json` is untouched (it is the rollback config).
+model_name kept for client continuity. **For M5**: the profile's `exe`
+is the old store path — after M4's `nix build .#q4e` it must point at the
+new build's `bin/q4e`.
 
 ### M4 — Full build  *(user-windowed)*
 
