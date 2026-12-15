@@ -1,0 +1,192 @@
+# Plan — ISTA's GSQ-RCO IQ3_S on q4e (q4e-only)
+
+Goal: run `ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF` (IQ3_S) on **q4e alone** —
+model in `/home/5dd578ff/shared/models/gsq-rco/`, the 20.5B-param PLE table in
+system RAM, same serving shape as today (port 8080, MTP `--mtp nextn`, spec 2,
+lookup 15). One commit per milestone, on `add_nix_support`, each with its
+evidence recorded.
+
+## Invariants (do not break)
+
+- The running q4e (PID 2616587, serves this session) is **never** killed or
+  restarted without an explicit go-ahead. M4/M5 are user-orchestrated windows.
+- No heavy parallel builds beside the loaded engine (15 GiB free against
+  ~46 GiB RSS + 30 GiB shmem). Light, single-job checks only until a window.
+- The live `profile.json` and its files are untouched; the IQ3_S run gets its
+  own profile file.
+- Every milestone below ends in a git commit whose message carries the evidence.
+
+## Verified ground truth (2026-12-15)
+
+- Shard 1 `Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf`,
+  16,613,949,728 B. SHA-256 `4177fa7433d4f4d98a079d2520ae85316151ed883b2a2f2fd1ab05d18c2d73c6`
+  — verified twice (download script, then re-verified here, 35 s).
+  911 tensors, `general.architecture = qwen4exp`. **Does not contain**
+  `per_layer_token_embd.weight` (the PLE table ships separately, by design).
+- The 13 tensors whose types q4e lacks (exact names, from the header):
+  - IQ1_M  (29): `blk.1.ffn_gate_exps.weight`, `blk.1.ffn_up_exps.weight`
+  - IQ2_XXS(16): `blk.0.ffn_{gate,up}_exps.weight`, `blk.2.ffn_{gate,up}_exps.weight`
+  - IQ2_XS (17): `blk.3.ffn_{gate,up}_exps.weight`
+  - IQ2_S  (22): `blk.2.ffn_down_exps.weight`, `blk.4.ffn_{gate,up}_exps.weight`,
+    `blk.22.ffn_{gate,up}_exps.weight`
+- MTP: `blk.40.*` (30 tensors, incl. `nextn.*` and the BF16 indexer
+  projections) is entirely Q4_K/F32/BF16 — all types q4e already supports.
+  `--mtp nextn` needs no `Q4E_MTP_BLOB` grafting.
+- PLE table candidates:
+  - on disk: `/home/5dd578ff/shared/models/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf`
+    — `per_layer_token_embd.weight [128, 160003584] IQ4_NL` (11.8 GiB).
+    The `Strata/models/Qwen4-35B-A3B-Merged` dir symlinks this same file.
+    q4e's `iq4nl_row` reads it today.
+  - ISTA BF16 (40,960,917,696 B, SHA `7acac59c…f70ad49` pending — download was
+    at 86%) and ISTA Q8_0 (21,760,487,616 B) on the Hub. Q8_0 has
+    `q8_0_row` in q4e already. BF16 would need a new row case and does not fit
+    resident; it stays the strata-split-2/mmap fallback's table.
+- Block sizes (QK=256): IQ2_XXS 66 B, IQ2_S 82 B, IQ1_M 56 B — confirmed via
+  strata's `kGrBytes` ("match ggml"); IQ2_XS 74 B to be confirmed from
+  `third_party/llama.cpp/ggml/src/ggml-common.h` static_asserts in M1.
+- Reference code, all in reach:
+  - `third_party/llama.cpp/ggml/src/ggml-common.h` — `block_iq2_xxs/xs/s`,
+    `block_iq1_m` structs; `ggml-quants.c` — `dequantize_row_iq2_xxs/_xs/_s`,
+    IQ1_M dequant, the grids (`kgrid_2bit_*`, `ksigns_iq2xs`, …).
+  - `engine/src/p100_iq_gemm.cuh` — working P100 device kernels for TY 16/22/29
+    (IQ2_XXS/IQ2_S/IQ1_M) incl. their shared-memory table handling.
+  - `strata-v0.2.9/src/dsv41/ds4_iq*.{cuh,cu,cpp}` — all-IQ device kernels and
+    a CPU reference (`ds4_iq_cpu.cpp`) covering IQ2_XS too.
+- q4e touch points: `src/gguf_min.hpp:13` (GType enum), `src/gguf_min.cpp:17`
+  (`gtype_info`), `src/q4e_kern.cuh:14` (T_ enum), `src/q4e_iq.cuh:116+`
+  (`IQQ`/`iq_qload`/`iq_qdot`), `src/q4e.cu:793-806` (expert gate/up + down
+  dispatch), `src/q4e.cu:1101-1140` (expert repack/layout), `src/q4e.cu:400-406`
+  (`table_row` — already has IQ4_NL and Q8_0).
+- Branch state: `add_nix_support` @ `80d2d60`, tree clean except the user's
+  untracked `nix/Possible8xPCIefixes.md` (leave alone).
+
+## Milestones
+
+### M0 — Ground truth + the table decision  *(safe beside the engine)*
+
+Work:
+1. Re-verify shard 1 SHA-256. — **done**: matches.
+2. BF16 table download finishes; the download script SHA-verifies it
+   (`7acac59c…`) and symlinks it as `-00002-of-00002.gguf` (that symlink is for
+   the llama.cpp/strata route; M3 replaces it for q4e).
+3. Table-identity check (`nix/q4e_test/table_identity.py`): dequantize N random
+   rows (fixed seed) from ISTA's BF16 table and from the Unsloth IQ4_NL table,
+   compare. Pass = IQ4_NL quantization noise only: Pearson r > 0.99 and median
+   relative error < 0.10.
+4. Decision: shard 2 = symlink to the Unsloth IQ4_NL file (if 3 passes), else
+   download ISTA's Q8_0 (20.3 GiB, ~15 min) and symlink that.
+
+Verify: `sha256sum` outputs recorded; the identity script + its output log
+committed under `nix/q4e_test/`.
+
+Commit: `q4e IQ3_S: M0 — shard-1 hash re-verified, PLE table identity <result>`
+
+### M1 — The reader accepts all 912 tensors  *(host-only, no engine impact)*
+
+Work:
+- `gguf_min.hpp`: add `G_IQ2_XXS = 16, G_IQ2_XS = 17, G_IQ2_S = 22, G_IQ1_M = 29`.
+- `gguf_min.cpp` `gtype_info`: `{256,66}`, `{256,74}`, `{256,82}`, `{256,56}`
+  (IQ2_XS's 74 confirmed against `ggml-common.h` first).
+- New host test `nix/q4e_test/iq3s_gguf_test.cpp`: constructs `GgufMin` over
+  ISTA's shard 1 (the constructor calls `gtype_info` on every tensor, so a
+  throw = a missing type), then asserts: 911 tensors load, the 13 tensors above
+  are found with the right types, and (once shard 2 exists) `per_layer_token_embd.weight`
+  is found with dims [128, 160003584]. A read-only tensor accessor may be added
+  to `GgufMin` for the test.
+
+Verify (rerunnable, no GPU, no build system):
+```
+g++ -std=c++17 -I engine-q4e/src nix/q4e_test/iq3s_gguf_test.cpp \
+    engine-q4e/src/gguf_min.cpp -o /tmp/iq3s_gguf_test
+/tmp/iq3s_gguf_test /home/5dd578ff/shared/models/gsq-rco/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf
+```
+Expected: `OK: 911 tensors; IQ1_M=2 IQ2_XXS=4 IQ2_XS=2 IQ2_S=5; PLE <found|absent>`
+
+Commit: `q4e: the GGUF reader knows IQ1_M/IQ2_XXS/IQ2_XS/IQ2_S (ISTA's IQ3_S), host test`
+
+### M2 — Device dequant kernels for the 4 types  *(code + light checks; GPU proof in M4/M5)*
+
+Work:
+- `q4e_kern.cuh`: add `T_IQ2_XXS = 16, T_IQ2_XS = 17, T_IQ2_S = 22, T_IQ1_M = 29`.
+- `q4e_iq.cuh`: `IQQ<>` specializations + `iq_qload`/`iq_qdot` branches for the
+  four types. Decode logic ported from `p100_iq_gemm.cuh` (16/22/29) and
+  `ggml-quants.c` `dequantize_row_iq2_xs` (17); grid/sign tables following the
+  existing `g_iq3s_grid` pattern (IQ2_XXS grid 384 entries, IQ2_S 16 KB,
+  IQ1_M 64 KB per the strata comments).
+- `q4e.cu`: expert gate/up + down dispatch cases (~793-806); extend the
+  repack/layout path (~1101-1140) so the four types are read in whatever layout
+  the expert kernels expect — following the IQ3_S precedent (repack vs native
+  decided by reading that code, evidence in the commit).
+
+Verify:
+- Host math cross-check: the decode transcribed to host code vs ggml's CPU
+  reference (`ggml-quants.c` or `ds4_iq_cpu.cpp`) on random blocks — must match
+  bit-for-bit. Catches layout/logic errors before any GPU work.
+- Compile check: one sequential `nvcc -arch=sm_60 -c` of a minimal TU that
+  instantiates the new kernels (single job, ~1 core — not a 12-core build;
+  vetoable).
+- Full numerical GPU check + output quality: deferred to the M4/M5 window.
+
+Commit: `q4e: device dequant for IQ1_M/IQ2_XXS/IQ2_XS/IQ2_S, expert dispatch (ISTA IQ3_S)`
+
+### M3 — Shard 2 (PLE table) wiring + launch profile  *(safe)*
+
+Work:
+- Create `Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00002-of-00002.gguf` per M0's decision
+  (symlink to the Unsloth IQ4_NL shard, or to a downloaded+verified Q8_0 table).
+  `GgufMin` auto-loads `-0000N-of-0000M` beside the first shard, so the name
+  must match exactly. (The download script's BF16 symlink gets replaced here;
+  the BF16 file itself stays on disk for the strata fallback.)
+- `iq3s_profile.json`: copy of the live profile with `--native` → ISTA shard 1
+  (and the vision block's model path updated). Live `profile.json` untouched.
+
+Verify: M1's test rerun now reports the PLE table found across both shards,
+with type, dims and `row_bytes`; profile `diff` shows only intended changes.
+
+Commit: `q4e IQ3_S: M3 — shard-2 PLE wiring + launch profile`
+
+### M4 — Full build  *(user-windowed)*
+
+Work: `nix build .#q4e`. Two options, user picks:
+(a) beside the running engine with strictly limited parallelism — against the
+    no-heavy-build rule, needs explicit OK;
+(b) inside the M5 window after the engine is stopped (default).
+
+Verify: build succeeds; `nix flake check` passes; protocol tests (16/16,
+`nix/q4e_test`) if they run without the full model.
+
+Commit: any fixes M4 forces, with the build evidence in the message.
+
+### M5 — Live swap + end-to-end  *(user-orchestrated window; brief session interruption)*
+
+Work: stop q4e → launch with `iq3s_profile.json` → observe. Rollback ready:
+old profile + the exact saved command line restart the current engine in
+seconds.
+
+Verify checklist (all recorded in the commit message):
+1. Load log: no type errors; `token and PLE tables in own memory (~11.8 GB)`.
+2. VRAM within 2×16 GiB; RSS ≲ 35 GiB.
+3. `/v1/models` + a chat completion → coherent text.
+4. tok/s vs today's ~112 baseline.
+5. Optional: fixed-prompt quality comparison against the old engine's answers.
+6. Vision: mmproj-F16 kept; if `--vision` misbehaves, run text-only first,
+   then re-enable.
+
+Commit: `q4e IQ3_S: M5 — live verification (load, generation, tok/s)`
+
+### M6 — Wrap-up
+
+Work: HISTORY-style entry; plan doc status updates; decide whether the 38 GiB
+BF16 table stays (strata-split-2 fallback) or goes (279 GiB free either way).
+
+Commit: `docs: IQ3_S on q4e — outcome`
+
+## Risk register
+
+| Risk | Mitigation |
+|---|---|
+| IQ2_XS layout subtleties (bq2m grids) | ggml source in-tree + strata CPU reference + M2 host bit-match before any GPU work |
+| Expert-kernel layout assumptions (repack) | follow the IQ3_S path; compile + host-math checks; M5 is the proof |
+| Tables differ (identity check fails) | Q8_0 fallback: 20.3 GiB download, `q8_0_row` already exists |
+| Build OOM beside the engine | M4 windowed by default (option b) |
+| M5 interrupts this session | user times it; rollback command recorded in M3's commit |
