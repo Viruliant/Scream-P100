@@ -22,6 +22,10 @@ constexpr int Q6X_SB = 208;
 template <> struct KSB<T_Q6_KX> { static constexpr int B = Q6X_SB; };
 template <> struct KSB<T_IQ3_S> { static constexpr int B = IQ3S_SB; };
 template <> struct KSB<T_IQ4_XS> { static constexpr int B = IQ4XS_SB; };
+template <> struct KSB<T_IQ2_XXS> { static constexpr int B = IQ2XXS_SB; };
+template <> struct KSB<T_IQ2_XS> { static constexpr int B = IQ2XS_SB; };
+template <> struct KSB<T_IQ2_S> { static constexpr int B = IQ2S_SB; };
+template <> struct KSB<T_IQ1_M> { static constexpr int B = IQ1M_SB; };
 
 // Q6_KX's d: gate|up (b: the superblock's bytes, sb: its index in the row), down (e: the expert's first byte, r: the row)
 __device__ __forceinline__ const uint8_t* q6x_dgu(const uint8_t* b, int sb) { return b + (N / 256) * Q6X_SB - (Q6X_SB - 2) * sb; }
@@ -53,7 +57,7 @@ __device__ __forceinline__ void stage_padded(const float* __restrict__ x, float*
 // quarter q of a K-quant superblock b; xc: the superblock's 4 padded chunks (xc + 65 c)
 template <int TY>
 __device__ __forceinline__ float dotq2(const uint8_t* __restrict__ b, int q, const float* xc, const uint8_t* dq = nullptr) {
-    if constexpr (TY == T_IQ3_S || TY == T_IQ4_XS) {   // quarter q's 64 values in order: its padded chunk xc + 65 q
+    if constexpr (iqxt(TY)) {   // quarter q's 64 values in order: its padded chunk xc + 65 q
         return iq_dot64<TY>(b, q, xc + 65 * q);
     } else if constexpr (TY == T_Q4_K || TY == T_Q5_K) {
         const uint4 hd = __ldg((const uint4*) b);

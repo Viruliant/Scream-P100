@@ -790,7 +790,8 @@ std::vector<uint8_t> repack_iq3s(const std::vector<uint8_t>& in) {
     }
     return out;
 }
-// the gate/up experts' types: the K-quants, and IQ3_S / IQ4_XS (Unsloth's UD-Q3_K_XL, 12 Dec 2026)
+// the gate/up experts' types: the K-quants, IQ3_S / IQ4_XS (Unsloth's UD-Q3_K_XL, 12 Dec 2026), and ISTA's GSQ-RCO IQ3_S four
+// (15 Dec 2026: IQ2_XXS / IQ2_XS / IQ2_S / IQ1_M)
 template <class F>
 void dispatch_exp(int type, F&& f) {
     switch (type) {
@@ -800,13 +801,19 @@ void dispatch_exp(int type, F&& f) {
         case T_Q6_KX: f(std::integral_constant<int, T_Q6_KX>{}); break;
         case T_IQ3_S: f(std::integral_constant<int, T_IQ3_S>{}); break;
         case T_IQ4_XS: f(std::integral_constant<int, T_IQ4_XS>{}); break;
+        case T_IQ2_XXS: f(std::integral_constant<int, T_IQ2_XXS>{}); break;
+        case T_IQ2_XS: f(std::integral_constant<int, T_IQ2_XS>{}); break;
+        case T_IQ2_S: f(std::integral_constant<int, T_IQ2_S>{}); break;
+        case T_IQ1_M: f(std::integral_constant<int, T_IQ1_M>{}); break;
         default: throw std::runtime_error("q4e: no expert kernel for type " + std::to_string(type));
     }
 }
-// the down experts' types: dispatch's, and T_Q6_KX (the experts' Q6_K without the pad, 12 Dec)
+// the down experts' types: dispatch's, T_Q6_KX (the experts' Q6_K without the pad, 12 Dec), and the IQ types (k_w_moe_down3's
+// KQ route; 15 Dec: ISTA's IQ3_S has IQ2_S down experts)
 template <class F>
 void dispatch_dn(int type, F&& f) {
     if (type == T_Q6_KX) f(std::integral_constant<int, T_Q6_KX>{});
+    else if (iqxt(type)) dispatch_exp(type, f);
     else dispatch(type, f);
 }
 // rows a warp so that a matrix takes about 160 blocks of 8 warps (the vector is staged once a block)
@@ -1100,11 +1107,11 @@ void load_layer(Card& k, const GgufMin& g, Layer& L, int il, const std::vector<i
         L.gu_type = (int) ge.type;
         if (ue.type != ge.type) throw std::runtime_error("gate and up experts of different types");
         // Q6_K gate/up (UD-Q5_K_XL: 8 layers): superblocks padded to Q6K_SB like down's, as every expert kernel reads them; IQ3_S
-        // (UD-Q3_K_XL) moved into 112-byte superblocks (repack_iq3s)
+        // (UD-Q3_K_XL) moved into 112-byte superblocks (repack_iq3s), ISTA's IQ3_S four into theirs (repack_iq, 15 Dec 2026)
         // (12 Dec) Q6_K as T_Q6_KX unless Q4E_OFF=q6x: no pad, d apart (q6x_rows / q6x_down; ~0.4 GB a card in UD-Q5_K_XL)
         if (L.gu_type == T_Q6_K && q6x_on()) L.gu_type = T_Q6_KX;
         L.gu_rb = L.gu_type == T_Q6_KX ? ge.row_bytes() : L.gu_type == T_Q6_K ? (size_t) (N / 256) * Q6K_SB
-                : L.gu_type == T_IQ3_S ? (size_t) (N / 256) * IQ3S_SB : ge.row_bytes();
+                : iqxt(L.gu_type) ? (size_t) (N / 256) * iqsb(L.gu_type) : ge.row_bytes();
         L.gu_eb = L.gu_rb * FFH;
 #ifdef Q4E_TITAN
         // Q6_K down experts (ggml-org: 20 layers) as Q5_K: memory (Q4E_KEEP_Q6K=1: keep Q6_K)
@@ -1114,7 +1121,7 @@ void load_layer(Card& k, const GgufMin& g, Layer& L, int il, const std::vector<i
         L.d_type = (int) de.type;
 #endif
         if (L.d_type == T_Q6_K && q6x_on()) L.d_type = T_Q6_KX;
-        L.d_rb = L.d_type == T_Q6_KX ? Q6X_SB : L.d_type == T_Q6_K ? Q6K_SB : row_bytes(L.d_type, FFH);
+        L.d_rb = L.d_type == T_Q6_KX ? Q6X_SB : L.d_type == T_Q6_K ? Q6K_SB : iqxt(L.d_type) ? iqsb(L.d_type) : row_bytes(L.d_type, FFH);
         L.d_eb = L.d_type == T_Q6_KX ? (size_t) N * 210 : L.d_rb * N;
         std::vector<uint8_t> gb, ub, db;
         gb.reserve(L.gu_eb * NEXP);
@@ -1138,10 +1145,13 @@ void load_layer(Card& k, const GgufMin& g, Layer& L, int il, const std::vector<i
         if (L.gu_type == T_Q6_K) gb = pad_q6k(gb), ub = pad_q6k(ub);
         if (L.gu_type == T_Q6_KX) gb = q6x_rows(gb, N / 256), ub = q6x_rows(ub, N / 256);
         if (L.gu_type == T_IQ3_S) gb = repack_iq3s(gb), ub = repack_iq3s(ub);
+        else if (iqxt(L.gu_type)) gb = repack_iq(L.gu_type, gb), ub = repack_iq(L.gu_type, ub);   // ISTA's four (15 Dec 2026)
         L.gate_e = upload(gb.data(), gb.size());
         L.up_e = upload(ub.data(), ub.size());
         if (L.d_type == T_Q6_K) db = pad_q6k(db);
         if (L.d_type == T_Q6_KX) db = q6x_down(db, N);
+        if (L.d_type == T_IQ3_S) db = repack_iq3s(db);
+        else if (iqxt(L.d_type)) db = repack_iq(L.d_type, db);
         L.down_e = upload(db.data(), db.size());
     }
 }
@@ -3184,7 +3194,8 @@ struct Engine {
                     else
                         k_w_moe_gu<TY><<<dim3(TMAX, blocks_for(TOPK * FFH, 2)), 256, 0, kc.st>>>(L.gate_e, L.up_e, L.gu_rb, L.gu_eb, kc.w_sel,
                                                                                              kc.w_mixed, kc.w_h, FFH, 2, kc.d_T);
-                } else if (s_T) {   // IQ3_S / IQ4_XS (UD-Q3_K_XL): k_w_moe_gu3's rows, the grid capped as the K-quants' from Q4E_MOEWAVE_T;
+                } else if (s_T) {   // the IQ types (UD-Q3_K_XL's IQ3_S / IQ4_XS, ISTA's four since 15 Dec 2026): k_w_moe_gu3's rows,
+                    // the grid capped as the K-quants' from Q4E_MOEWAVE_T;
                     // Q4E_IQ_RPW=1|2|4 rows a warp (default: 1 in windows of one token, 2 in bigger ones; 12 Dec, two P100: T 1 8.32 /
                     // 8.44 ms with 1 / 2, T 16 49.15 / 47.87; 4 spills), IQ3_S's grid in shared memory unless Q4E_OFF=iqsmem (the same
                     // bits every way: 32 of 32 files)
@@ -3220,7 +3231,7 @@ struct Engine {
             }
             if (!skip("moe")) dispatch_dn(L.d_type, [&](auto ty) {
                 constexpr int TY = decltype(ty)::value;
-                if constexpr (TY == T_Q4_K || TY == T_Q5_K || q6t(TY)) {
+                if constexpr (TY == T_Q4_K || TY == T_Q5_K || q6t(TY) || iqxt(TY)) {   // the IQ types: k_w_moe_down3's KQ route (15 Dec)
                     // Q4E_ON=dwave (7 Dec, P1b): windows of Q4E_MOEWAVE_T (7) and more cap the row groups to the blocks that fit at once,
                     // as k_w_moe_gu3's (each block loops over its groups: no second wave)
                     auto dgy = [&](auto kern) {

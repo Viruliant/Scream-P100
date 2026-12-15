@@ -11,10 +11,19 @@
 namespace q4e {
 
 // ------------------------------------------------------------------ weight types (GGUF numbering)
-enum : int { T_F32 = 0, T_F16 = 1, T_Q8_0 = 8, T_Q4_K = 12, T_Q5_K = 13, T_Q6_K = 14, T_IQ4_NL = 20, T_IQ3_S = 21, T_IQ4_XS = 23, T_BF16 = 30 };
+enum : int {
+    T_F32 = 0, T_F16 = 1, T_Q8_0 = 8, T_Q4_K = 12, T_Q5_K = 13, T_Q6_K = 14,
+    T_IQ2_XXS = 16, T_IQ2_XS = 17, T_IQ4_NL = 20, T_IQ3_S = 21, T_IQ2_S = 22, T_IQ4_XS = 23, T_IQ1_M = 29, T_BF16 = 30
+};
 // T_Q6_KX (12 Dec): q4e's own layout of the experts' Q6_K without the pad (q4e_fast.cuh), the same values and sums as T_Q6_K
 enum : int { T_Q6_KX = 114 };
 __host__ __device__ constexpr bool q6t(int t) { return t == T_Q6_K || t == T_Q6_KX; }
+// the IQ expert types (ISTA's GSQ-RCO IQ3_S, 15 Dec: IQ2_XXS / IQ2_XS / IQ2_S / IQ1_M join IQ3_S / IQ4_XS): every expert
+// kernel's IQ branch (q4e_iq.cuh's iq_qload / iq_qdot / iq_blk32, q4e_fast.cuh's dotq2, q4e_win.cuh's kq_load / kq_dot,
+// q4e_pf.cuh's iq_load / iq_dec) takes them together
+__host__ __device__ constexpr bool iqxt(int t) {
+    return t == T_IQ3_S || t == T_IQ4_XS || t == T_IQ2_XXS || t == T_IQ2_XS || t == T_IQ2_S || t == T_IQ1_M;
+}
 
 // the residual: HC = 4 streams of N
 constexpr int N = 2048, HC = 4, D = N * HC, LR = 256;
@@ -61,8 +70,8 @@ __device__ __forceinline__ float dot32(const uint8_t* row, int g, const float* x
         const int8_t* q = (const int8_t*) (b + 2);
         for (int l = 0; l < 32; ++l) s += (float) q[l] * xg[l];
         s *= h2f(b);
-    } else if constexpr (TY == T_IQ3_S || TY == T_IQ4_XS) {
-        s = iq_blk32<TY>(row + (TY == T_IQ3_S ? IQ3S_SB : IQ4XS_SB) * (g >> 3), g & 7, xg);
+    } else if constexpr (iqxt(TY)) {
+        s = iq_blk32<TY>(row + iqsb(TY) * (g >> 3), g & 7, xg);
     } else if constexpr (TY == T_IQ4_NL) {
         const uint8_t* b = row + 18 * g;
         const uint8_t* q = b + 2;
@@ -195,7 +204,7 @@ __global__ void k_mv_q8(const int8_t* __restrict__ q, const __half* __restrict__
 // Q6_K quarter q: half n = q / 2 and runs (0, 2) or (1, 3): ql[64n + 32(q&1) + l], qh[32n + l].
 template <int TY>
 __device__ __forceinline__ float dotq(const uint8_t* __restrict__ b, int q, const float* __restrict__ x) {
-    if constexpr (TY == T_IQ3_S || TY == T_IQ4_XS) {   // values in order: quarter q is x[64 q ..]
+    if constexpr (iqxt(TY)) {   // values in order: quarter q is x[64 q ..]
         return iq_dot64<TY>(b, q, x + 64 * q);
     } else if constexpr (TY == T_Q4_K || TY == T_Q5_K) {
         int sc0, m0, sc1, m1;

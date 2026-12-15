@@ -3931,9 +3931,13 @@ struct KQ<T_Q6_K> {
 template <> struct KQ<T_Q6_KX> : KQ<T_Q6_K> {};   // the experts' Q6_K without the pad (d apart: kq_load's dq)
 template <> struct KQ<T_IQ4_XS> : IQQ<T_IQ4_XS> {};   // UD-Q3_K_XL's gate/up experts (q4e_iq.cuh)
 template <> struct KQ<T_IQ3_S> : IQQ<T_IQ3_S> {};
+template <> struct KQ<T_IQ2_XXS> : IQQ<T_IQ2_XXS> {};   // ISTA's GSQ-RCO IQ3_S (15 Dec 2026)
+template <> struct KQ<T_IQ2_XS> : IQQ<T_IQ2_XS> {};
+template <> struct KQ<T_IQ2_S> : IQQ<T_IQ2_S> {};
+template <> struct KQ<T_IQ1_M> : IQQ<T_IQ1_M> {};
 template <int TY>
 __device__ __forceinline__ void kq_load(const uint8_t* __restrict__ b, int q, KQ<TY>& r, const uint8_t* dq = nullptr) {
-    if constexpr (TY == T_IQ3_S || TY == T_IQ4_XS) {
+    if constexpr (iqxt(TY)) {
         iq_qload<TY>(b, q, r);
     } else if constexpr (q6t(TY)) {
         const int n = q >> 1, o = q & 1;
@@ -3972,7 +3976,7 @@ __device__ __forceinline__ void kq_scale_min(int j, const uint4& hd, int& sc, in
 // dotq2's sum for a loaded quarter: xq the quarter's piece (stage68), s0 / s1 its two sums (Q4_K / Q5_K)
 template <int TY>
 __device__ __forceinline__ float kq_dot(const KQ<TY>& r, int q, const float* xq, float s0, float s1) {
-    if constexpr (TY == T_IQ3_S || TY == T_IQ4_XS) {   // the values in order (stage68<false>), no mins
+    if constexpr (iqxt(TY)) {   // the values in order (stage68<false>), no mins
         return iq_qdot<TY>(r, q, xq);
     } else if constexpr (q6t(TY)) {
         const int n = q >> 1, o = q & 1;
@@ -4037,7 +4041,7 @@ __global__ void __launch_bounds__(256) k_w_moe_gu3(const uint8_t* __restrict__ G
     __shared__ uint32_t gsm[G3 ? 512 : 1];
     if constexpr (G3)
         for (int i = threadIdx.x; i < 512; i += blockDim.x) gsm[i] = g_iq3s_grid[i];
-    constexpr bool nosx = q6t(TY) || TY == T_IQ3_S || TY == T_IQ4_XS;   // the K-quant mins' sums only for Q4_K / Q5_K
+    constexpr bool nosx = q6t(TY) || iqxt(TY);   // the K-quant mins' sums only for Q4_K / Q5_K
     stage68<q6t(TY)>(x + t * N, xs, nosx ? nullptr : sx, N);   // Q6_K gate/up (UD-Q5_K_XL): kq_dot's order, as down's
     __syncthreads();
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
@@ -4257,12 +4261,13 @@ __global__ void __launch_bounds__(256) k_w_moe_down3(const uint8_t* __restrict__
     const int t = blockIdx.x;
     __shared__ __align__(16) float hs[32 * 68];
     __shared__ float sx[64];
-    stage68<q6t(TY)>(h + t * 8 * 256, hs, q6t(TY) ? nullptr : sx, 8 * 256);
+    constexpr bool nosx = q6t(TY) || iqxt(TY);   // the K-quant mins' sums only for Q4_K / Q5_K (the IQ types' kq_dot ignores them)
+    stage68<q6t(TY)>(h + t * 8 * 256, hs, nosx ? nullptr : sx, 8 * 256);
     __syncthreads();
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int k = lane >> 2, qq = lane & 3, pc = 4 * k + qq;
     const float* xq = hs + 68 * pc;
-    const float s0 = q6t(TY) ? 0.f : sx[2 * pc], s1 = q6t(TY) ? 0.f : sx[2 * pc + 1];
+    const float s0 = nosx ? 0.f : sx[2 * pc], s1 = nosx ? 0.f : sx[2 * pc + 1];
     const float wk = wsel[t * 8 + k];
     const size_t eoff = (size_t) sel[t * 8 + k] * ebytes;
     // the row groups blockIdx.y, + gridDim.y, ... (Q4E_ON=dwave, 7 Dec: big windows' grid capped to the blocks that fit at once, each

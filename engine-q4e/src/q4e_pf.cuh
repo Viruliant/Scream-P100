@@ -73,10 +73,12 @@ __device__ __forceinline__ void q8_dec(const Raw& r, uint4* out) {
     out[3] = make_uint4(cv(r.b.z, d1, 0x4140u), cv(r.b.z, d1, 0x4342u), cv(r.b.w, d1, 0x4140u), cv(r.b.w, d1, 0x4342u));
 }
 
-// IQ3_S / IQ4_XS units (UD-Q3_K_XL's gate/up experts, 12 Dec 2026): k-step j holds 32-value blocks 2 j and 2 j + 1; a unit is
-// values 16 h .. 16 h + 15 of each. IQ4_XS (136-byte superblocks as in the file): c.x d | scales_h, c.y scales_l, a / b the two
-// blocks' 16 qs bytes. IQ3_S (q4e's 112-byte superblocks, q4e_iq.cuh): a the quarter's 16 qs bytes, c.x / c.y its sign bytes, b
-// qh[8] | scales[4] | d. Aligned loads only
+// IQ3_S / IQ4_XS units (UD-Q3_K_XL's gate/up experts, 12 Dec 2026) and ISTA's IQ3_S four (15 Dec 2026): k-step j holds 32-value
+// blocks 2 j and 2 j + 1; a unit is values 16 h .. 16 h + 15 of each. IQ4_XS (136-byte superblocks as in the file): c.x d |
+// scales_h, c.y scales_l, a / b the two blocks' 16 qs bytes. IQ3_S (q4e's 112-byte superblocks, q4e_iq.cuh): a the quarter's 16
+// qs bytes, c.x / c.y its sign bytes, b qh[8] | scales[4] | d. The four (q4e_repack.hpp's card layouts): IQ2_XXS a the quarter's
+// 16 qs bytes, s d; IQ2_XS a the quarter's 8 qs words, c.x the two scale bytes, s d; IQ2_S a the two blocks' idx / sign words,
+// b.x qh | scales << 16, s d; IQ1_M a the two blocks' idx words, b.x the four qh bytes, b.y sc | d << 16. Aligned loads only
 template <int TY>
 __device__ __forceinline__ void iq_load(const uint8_t* __restrict__ b, int j, Raw& r) {
     if constexpr (TY == T_IQ4_XS) {
@@ -87,11 +89,29 @@ __device__ __forceinline__ void iq_load(const uint8_t* __restrict__ b, int j, Ra
         const uint2 b0 = __ldg((const uint2*) (p + 16)), b1 = __ldg((const uint2*) (p + 24));
         r.a = make_uint4(a0.x, a0.y, a1.x, a1.y);
         r.b = make_uint4(b0.x, b0.y, b1.x, b1.y);
-    } else {
+    } else if constexpr (TY == T_IQ3_S) {
         r.a = __ldg((const uint4*) (b + IQ3S_QS + 16 * j));
         const uint2 sg = __ldg((const uint2*) (b + IQ3S_SG + 8 * j));
         r.c.x = sg.x, r.c.y = sg.y;
         r.b = __ldg((const uint4*) (b + IQ3S_QH));
+    } else if constexpr (TY == T_IQ2_XXS) {
+        const uint2 q0 = __ldg((const uint2*) (b + IQ2XXS_QS + 16 * j)), q1 = __ldg((const uint2*) (b + IQ2XXS_QS + 16 * j + 8));
+        r.a = make_uint4(q0.x, q0.y, q1.x, q1.y);
+        r.s = (uint32_t) __ldg((const unsigned short*) (b + IQ2XXS_D));
+    } else if constexpr (TY == T_IQ2_XS) {
+        r.a = __ldg((const uint4*) (b + IQ2XS_QS + 16 * j));
+        r.c.x = (uint32_t) __ldg((const unsigned short*) (b + IQ2XS_SC + 2 * j));
+        r.s = (uint32_t) __ldg((const unsigned short*) (b + IQ2XS_D));
+    } else if constexpr (TY == T_IQ2_S) {
+        r.a.x = __ldg((const uint32_t*) (b + IQ2S_QS + 8 * j)), r.a.y = __ldg((const uint32_t*) (b + IQ2S_QS + 8 * j + 4));
+        r.a.z = __ldg((const uint32_t*) (b + IQ2S_QS + 32 + 8 * j)), r.a.w = __ldg((const uint32_t*) (b + IQ2S_QS + 32 + 8 * j + 4));
+        r.b.x = (uint32_t) __ldg((const unsigned short*) (b + IQ2S_QH + 2 * j)) |
+                ((uint32_t) __ldg((const unsigned short*) (b + IQ2S_SC + 2 * j)) << 16);
+        r.s = (uint32_t) __ldg((const unsigned short*) (b + IQ2S_D));
+    } else {   // T_IQ1_M
+        r.a.x = __ldg((const uint32_t*) (b + IQ1M_QS + 8 * j)), r.a.y = __ldg((const uint32_t*) (b + IQ1M_QS + 8 * j + 4));
+        r.b.x = __ldg((const uint32_t*) (b + IQ1M_QH + 4 * j));
+        r.b.y = (uint32_t) __ldg((const unsigned short*) (b + IQ1M_SC + 2 * j)) | ((uint32_t) __ldg((const unsigned short*) (b + IQ1M_D)) << 16);
     }
 }
 // the unit's 32 values to f16 as q8_dec does: int8 values exact in f16, times the block's scale (one rounding of the product)
@@ -121,7 +141,7 @@ __device__ __forceinline__ void iq_dec(const Raw& r, int j, int h, uint4* out) {
             out[2 * i] = make_uint4(cv(v[0], dd, 0x4140u), cv(v[0], dd, 0x4342u), cv(v[1], dd, 0x4140u), cv(v[1], dd, 0x4342u));
             out[2 * i + 1] = make_uint4(cv(v[2], dd, 0x4140u), cv(v[2], dd, 0x4342u), cv(v[3], dd, 0x4140u), cv(v[3], dd, 0x4342u));
         }
-    } else {   // IQ3_S
+    } else if constexpr (TY == T_IQ3_S) {   // IQ3_S
         __half_raw dr;
         dr.x = (unsigned short) (r.b.w & 0xFFFFu);
         const float d = __half2float(__half(dr));
@@ -143,6 +163,80 @@ __device__ __forceinline__ void iq_dec(const Raw& r, int j, int h, uint4* out) {
                 out[2 * i + lp] = make_uint4(cv(v1, dd, 0x4140u), cv(v1, dd, 0x4342u), cv(v2, dd, 0x4140u), cv(v2, dd, 0x4342u));
             }
         }
+    } else if constexpr (TY == T_IQ2_XXS) {
+        const float d = iq_hf(r.s);
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const uint32_t iw = i ? r.a.z : r.a.x, aw = i ? r.a.w : r.a.y;
+            const half2 dd = dupf(d * (0.5f + (float) (aw >> 28)) * 0.25f);   // one scale nibble a block
+#pragma unroll
+            for (int lp = 0; lp < 2; ++lp) {
+                const int l = 2 * h + lp;
+                const uint64_t g = __ldg(&g_iq2xxs_grid[(iw >> (8 * l)) & 0xFFu]);
+                const uint64_t sg = iq2_signed(g, iq2_smask(__ldg(&g_ksigns_iq2xs[(aw >> (7 * l)) & 127])));
+                const uint32_t w0 = (uint32_t) sg, w1 = (uint32_t) (sg >> 32);
+                out[2 * i + lp] = make_uint4(cv(w0, dd, 0x4140u), cv(w0, dd, 0x4342u), cv(w1, dd, 0x4140u), cv(w1, dd, 0x4342u));
+            }
+        }
+    } else if constexpr (TY == T_IQ2_XS) {
+        const float d = iq_hf(r.s);
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const uint32_t wa = i ? r.a.z : r.a.x, wb = i ? r.a.w : r.a.y;
+            const uint32_t scb = (r.c.x >> (8 * i)) & 0xFFu;
+            const half2 dd = h ? dupf(d * (0.5f + (float) (scb >> 4)) * 0.25f) : dupf(d * (0.5f + (float) (scb & 0xFu)) * 0.25f);
+#pragma unroll
+            for (int lp = 0; lp < 2; ++lp) {
+                const int l = 2 * h + lp;
+                const uint32_t w = (l < 2 ? wa : wb) >> (16 * (l & 1));   // word l of the block: wa holds words 4 i, 4 i + 1, wb 4 i + 2, 4 i + 3
+                const uint64_t g = __ldg(&g_iq2xs_grid[w & 511u]);
+                const uint64_t sg = iq2_signed(g, iq2_smask(__ldg(&g_ksigns_iq2xs[w >> 9])));
+                const uint32_t w0 = (uint32_t) sg, w1 = (uint32_t) (sg >> 32);
+                out[2 * i + lp] = make_uint4(cv(w0, dd, 0x4140u), cv(w0, dd, 0x4342u), cv(w1, dd, 0x4140u), cv(w1, dd, 0x4342u));
+            }
+        }
+    } else if constexpr (TY == T_IQ2_S) {
+        const float d = iq_hf(r.s);
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const uint32_t iw = i ? r.a.y : r.a.x, sw = i ? r.a.w : r.a.z;
+            const uint32_t qhb = (r.b.x >> (8 * i)) & 0xFFu, scb = (r.b.x >> (16 + 8 * i)) & 0xFFu;
+            const half2 dd = h ? dupf(d * (0.5f + (float) (scb >> 4)) * 0.25f) : dupf(d * (0.5f + (float) (scb & 0xFu)) * 0.25f);
+#pragma unroll
+            for (int lp = 0; lp < 2; ++lp) {
+                const int l = 2 * h + lp;
+                const uint32_t idx = ((iw >> (8 * l)) & 0xFFu) | ((qhb << (8 - 2 * l)) & 0x300u);
+                const uint64_t g = __ldg(&g_iq2s_grid[idx]);
+                const uint64_t sg = iq2_signed(g, iq2_smask((sw >> (8 * l)) & 0xFFu));
+                const uint32_t w0 = (uint32_t) sg, w1 = (uint32_t) (sg >> 32);
+                out[2 * i + lp] = make_uint4(cv(w0, dd, 0x4140u), cv(w0, dd, 0x4342u), cv(w1, dd, 0x4140u), cv(w1, dd, 0x4342u));
+            }
+        }
+    } else {   // T_IQ1_M: y = dl (grid + delta); (grid + delta) exact in f16, times dl (one rounding, as cv's)
+        const float d = iq_hf(r.b.y >> 16);
+        const uint32_t scw = r.b.y & 0xFFFFu;
+#pragma unroll
+        for (int i = 0; i < 2; ++i) {
+            const uint32_t qw = i ? r.a.y : r.a.x, qhw = (r.b.x >> (16 * i)) & 0xFFFFu;
+            const float dl1 = d * (float) (2 * ((int) ((scw >> (6 * i)) & 7u) + 1));
+            const float dl2 = d * (float) (2 * ((int) ((scw >> (6 * i + 3)) & 7u) + 1));
+#pragma unroll
+            for (int lp = 0; lp < 2; ++lp) {
+                const int g = 2 * h + lp;
+                const uint32_t qb = (qw >> (8 * g)) & 0xFFu, qhb = (qhw >> (8 * (g >> 1))) & 0xFFu;
+                const uint32_t idx = qb | ((qhb << (8 - 4 * (g & 1))) & 0x700u);
+                const float delta = (qhb & (g & 1 ? 0x80u : 0x08u)) ? -0.125f : 0.125f;
+                const half2 ddl = dupf(g < 2 ? dl1 : dl2);
+                const int8_t* gp = &g_iq1s[idx * 8];
+                half2 hv[4];
+#pragma unroll
+                for (int t8 = 0; t8 < 4; ++t8)
+                    hv[t8] = __hmul2(__halves2half2(__float2half_rn((float) (int8_t) gp[2 * t8] + delta),
+                                                    __float2half_rn((float) (int8_t) gp[2 * t8 + 1] + delta)),
+                                     ddl);
+                out[2 * i + lp] = make_uint4(h2u(hv[0]), h2u(hv[1]), h2u(hv[2]), h2u(hv[3]));
+            }
+        }
     }
 }
 
@@ -151,7 +245,7 @@ template <int TY>
 __device__ __forceinline__ void kq_load(const uint8_t* __restrict__ row, int k0, int h, Raw& r, const uint8_t* dq = nullptr) {
     const uint8_t* b = row + (size_t) (k0 >> 8) * KSB<TY>::B;
     const int j = (k0 >> 6) & 3;
-    if constexpr (TY == T_IQ3_S || TY == T_IQ4_XS) {
+    if constexpr (iqxt(TY)) {
         iq_load<TY>(b, j, r);
     } else if constexpr (TY == T_Q4_K) {
         r.c = __ldg((const uint4*) b);   // d, dmin, the 12 scale bytes
@@ -186,7 +280,7 @@ __device__ __forceinline__ void kq_scale_min(const uint4& c, int jj, int& sc, in
 template <int TY>
 __device__ __forceinline__ void kq_dec(const Raw& r, int k0, int h, uint4* out) {
     const uint32_t wa[4] = {r.a.x, r.a.y, r.a.z, r.a.w};
-    if constexpr (TY == T_IQ3_S || TY == T_IQ4_XS) {
+    if constexpr (iqxt(TY)) {
         iq_dec<TY>(r, (k0 >> 6) & 3, h, out);
     } else if constexpr (TY == T_Q4_K || TY == T_Q5_K) {
         const int j = (k0 >> 6) & 3;
@@ -386,7 +480,7 @@ __device__ __forceinline__ void q8_dec32(const Raw& r, float* o) {
 template <int TY>
 __device__ __forceinline__ void kq_dec32(const Raw& r, int k0, int h, float* o) {
     const uint32_t wa[4] = {r.a.x, r.a.y, r.a.z, r.a.w};
-    if constexpr (TY == T_IQ3_S || TY == T_IQ4_XS) {   // the f16 units as floats (exact)
+    if constexpr (iqxt(TY)) {   // the f16 units as floats (exact)
         uint4 u[4];
         iq_dec<TY>(r, (k0 >> 6) & 3, h, u);
 #pragma unroll
