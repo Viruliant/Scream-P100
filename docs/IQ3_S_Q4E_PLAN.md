@@ -406,7 +406,7 @@ Verify: build succeeds; `nix flake check` passes; protocol tests (16/16,
 
 Commit: any fixes M4 forces, with the build evidence in the message.
 
-### M5 — Live swap + end-to-end  *(user-orchestrated window; brief session interruption)*
+### M5 — Live swap + end-to-end  *(user-orchestrated window; brief session interruption)* — done 2026-12-15
 
 Work: stop q4e → launch with `iq3s_profile.json` → observe. Rollback ready:
 old profile + the exact saved command line restart the current engine in
@@ -422,6 +422,31 @@ Verify checklist (all recorded in the commit message):
    then re-enable.
 
 Commit: `q4e IQ3_S: M5 — live verification (load, generation, tok/s)`
+
+Outcome (done 2026-12-15, main tree at 83123b9; M2b-e's kq_dispatch fix was
+the last blocker — the first window attempt had loaded clean but died on the
+first request, `q4e-pf: experts of type 18`):
+
+1. **Load log: clean.** `q4e serve: loaded in 59.1 s, spec 2, lookup 15, max
+   context 786432`; `token and PLE tables in own memory (12.5 GB) in 2.2 s`
+   (the BF16 token_embd is 1.02 GB over the old engine's IQ4_NL 0.29 GB);
+   `q4e serve: 91 MB free on the cards when serving`. No type errors anywhere.
+2. **VRAM within 2×16 GiB** ✓ (both cards 16183/16384 MiB). **RSS 50.2 GiB**
+   — over the checklist's ≲35 GiB estimate (the host K/V for 786432 positions,
+   the 207K-token prompt buffers, the 12.5 GB own tables), inside the 62 GiB
+   machine with room; recorded as the measured value.
+3. **Coherent text** ✓ — SMOKE TEST PASSED, finish_reason 'stop':
+   "The first President of the United States was **George Washington**."
+4. **tok/s vs the ~112 baseline**: 149.5 tok/s on the 33-token smoke prompt;
+   109.9–122.6 tok/s on the 200K+ context requests; prefill 1564.4 tok/s.
+5. **Beyond the checklist**: a 207,034-token prompt ran end to end (132 s
+   prefill, 300 tokens, stop), and the context cache demonstrably works —
+   the follow-ups reused 207,334–219,194 tokens (0.6–2.4 s reads instead of
+   ~130 s) as the conversation grew past 219K. MTP drafts accepted 54–74 %.
+   Every request finished 'stop' (108.6–149.5 tok/s generation throughout);
+   zero errors/warnings in either log. The optional quality comparison against
+   the old engine's answers was not run (the smoke answer is coherent);
+   vision stayed on ("images on", encoder loaded).
 
 ### M6 — Wrap-up
 
