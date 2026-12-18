@@ -1,219 +1,184 @@
-# How This Repo's Python Environment Is Compiled and Provided
+# The Python environment: one locked set of packages, built the same way every time
 
-This document describes the build pipeline that turns `requirements.bak.txt` into a
-fully locked, reproducible Python environment using Nix + uv2nix — the pipeline
-`nixpython.md` from commit `2260206` describes, made real for Scream P100 (P1 `0435de3`,
-P2 `9cd7ea1`). Every Python environment this flake provides is the deterministic one:
-the dev shell's `python3`, the protocol test's interpreter, and `.#pythonEnv`.
+This repo's Python tooling needs two third-party packages: numpy for the table tools
+(`nix/q4e_test/table_identity.py`, `scripts/mtp_q4.py`, the reference and bench
+scripts) and jinja2 for `engine-q35/serve_qwen4.py`'s chat-template machinery and
+`engine-inkling2/tools/template_check.py`. Everything else Python in the tree is
+stdlib: the protocol test, the table generator, the unittest suites.
 
-The build produces:
+Before 18 Dec 2026 the ways to get those packages were hand-made and drifting: a
+pip venv in /tmp, nixpkgs' moving `python3`. This file describes what replaced them,
+a uv2nix pipeline that commit `2260206`'s `nixpython.md` sketched in the abstract
+("someProject") and that P1 through P4 built here for real (`0435de3`, `9cd7ea1`,
+`4ce419b`, `457769a`). The rule it implements:
 
-1. A namespaced Python environment at `result/bin/scream-env/` (`nix build .#pythonEnv`)
-2. A dev shell (`nix develop`) whose `python3` is that locked environment
-3. `nix flake check`'s protocol test running on the same locked interpreter
+> Every Python environment this flake provides is the same environment: the same
+> packages, the same interpreter, from the same bytes, on any machine, on any day.
 
-No HTML report and no launcher binary: this repo has no report to open — that part of
-the original document does not apply here (see "Deviations" below).
+Three surfaces obey it: `nix build .#pythonEnv` (the artifact), `nix develop`'s
+`python3` (the dev shell), and `nix flake check`'s protocol test (its interpreter).
+All three run the one virtualenv `nix/package.nix` builds from the committed lock.
+The engines (`.#q4e`, `.#engine`) are untouched by any of this.
 
-## Key Files
+## The chain of files
 
-| File | Purpose |
-|------|---------|
-| `flake.nix` | Project entry point; dev shell wires the locked env in |
-| `nix/package.nix` | The uv2nix block, the `pythonEnv` derivation, the protocol test |
-| `nix/requirements.bak.txt` | **Editable source** for the dependencies |
-| `nix/requirements.txt` | Generated: resolved dependencies from `uv pip compile` |
-| `nix/pyproject.toml` | Generated: TOML metadata for uv2nix (name `scream`) |
-| `nix/uv.lock` | Generated: fully pinned dependency versions + wheel hashes |
-| `nix/update-lock.sh` | Script to regenerate the lock files from `requirements.bak.txt` |
-| `nix/myCustomOverrides.nix` | Hook for forcing nixpkgs-built packages (torch, etc.) |
-
-## The Build Pipeline
-
-### Step 1: Dependency Resolution (`./nix/update-lock.sh`)
-
-The pipeline starts with `nix/requirements.bak.txt`, which the user edits. For this
-repo the third-party set is exactly two packages — the tree's only non-stdlib imports:
-
-- `numpy==2.5.3` — the table tools (`nix/q4e_test/table_identity.py`,
-  `scripts/mtp_q4.py`, `engine/tools/cpu_experts_real.py`, `engine-q35/d2_ref.py`,
-  the engine-inkling2 tools)
-- `jinja2==3.1.6` — `engine-q35/serve_qwen4.py`'s chat-template machinery,
-  `engine-inkling2/tools/template_check.py`
-
-(`markupsafe==3.0.3` is jinja2's dependency, pinned too so the lock is honest about
-what it pulled in. Everything else Python in the tree — `test_protocol.py`,
-`gen_iq2_tables.py`, the unittest suites — is stdlib-only.)
-
-`update-lock.sh` performs the doc's three operations:
-
-1. **`uv pip compile`**: resolves `requirements.bak.txt` to a fully pinned
-   `requirements.txt`
-   ```bash
-   uv pip compile requirements.bak.txt -o requirements.txt --upgrade --prerelease=allow
-   ```
-
-2. **`gen_toml`**: writes `pyproject.toml` — `name = "scream"`, `version = "0.1.0"`,
-   `requires-python = ">=3.12"`, the dependency list extracted from
-   `requirements.txt`. No `[tool.uv.sources]` entries: every dependency is a plain
-   PyPI wheel (the original doc's torch-CPU-index example does not apply here).
-
-3. **`uv lock`**: generates `uv.lock` with hashes and exact versions for every
-   dependency.
-
-This step needs network access to PyPI. The generated files are committed (gotcha
-#4 below) — the committed lock, not a re-resolution, is what `nix build` consumes.
-
-### Step 2: Nix Evaluation (`flake.nix` -> `nix/package.nix`)
-
-`nix/package.nix` carries the uv2nix block; `flake.nix` exposes it as `.#pythonEnv`
-and puts the locked venv on the dev shell's PATH (replacing nixpkgs' moving
-`python3`). The engines (`.#q4e`, `.#engine`) are untouched by any of this.
-
-### Step 3: uv2nix Integration (`nix/package.nix`)
-
-The doc's three pinned Git repositories, with the doc's exact revs (hashes included —
-`pkgs.fetchgit` with rev+sha256 is hermetic and pure-eval-safe, gotcha #1):
-
-```nix
-pyproject-nix          = rev "ddc400a6883b042646d0940e65971bb7f7e96107"  # pyproject.nix
-uv2nix                 = rev "a541fda20d6784d88789cfcb221638b7c25a23dd"
-pyproject-build-systems = rev "953d35d03a51dbecaf3feb3fb679eb63e90ebeb4"
-```
-
-#### Loading the Workspace
-
-```nix
-workspace = uv2nix.lib.workspace.loadWorkspace {
-  workspaceRoot = ./.;
-};
-```
-
-`package.nix` lives in `nix/`, so this reads `nix/pyproject.toml` and `nix/uv.lock` —
-exactly the two files step 1 generates.
-
-#### Creating the Overlay
-
-```nix
-uvLockedOverlay = workspace.mkPyprojectOverlay {
-  sourcePreference = "wheel";  # prefer wheels over source builds
-};
-```
-
-Everything in the lock has a cp312 wheel (numpy 2.5.3's
-`cp312-cp312-manylinux_2_28_x86_64`, markupsafe's cp312 manylinux, jinja2's
-`py3-none-any`), so nothing here ever falls back to an sdist build.
-
-#### Constructing the Python Package Set
-
-The doc's overlay order, composed with `lib.composeManyExtensions`:
-
-1. **build-systems**: provides build dependencies (none needed here — no sdist builds)
-2. **uvLockedOverlay**: adds all packages from `uv.lock`
-3. **myCustomOverrides**: forces nixpkgs-built packages on top (the hook file, empty)
-
-#### Building the Virtual Environment
-
-```nix
-appPythonEnv = pythonSet.mkVirtualEnv "scream-env" workspace.deps.default;
-```
-
-A complete virtualenv with all locked dependencies — `bin/python3` (3.12),
-`bin/f2py`, `bin/numpy-config`, the activate scripts — structured like a real venv.
-
-### Step 4: The `pythonEnv` Derivation (`nix/package.nix`)
-
-`nix build .#pythonEnv` produces the doc's artifact layout, namespaced so it never
-collides with a system `python3`:
-
-```nix
-pythonEnv = pkgs.stdenv.mkDerivation {
-  pname = "scream-python-env";
-  src = pkgs.emptyDirectory;          # only relinks appPythonEnv: unrelated tree
-                                      # changes never rebuild it
-  nativeBuildInputs = [ appPythonEnv ];
-  installPhase = ''
-    # the build checks the env works before linking it
-    ${appPythonEnv}/bin/python3 -c 'import numpy, jinja2, markupsafe; ...'
-    mkdir -p $out/bin/scream-env
-    for f in ${appPythonEnv}/bin/*; do ln -s "$f" "$out/bin/scream-env/"; done
-  '';
-};
-```
-
-`passthru.appPythonEnv` carries the raw venv for the dev shell and the protocol
-test — `nix flake check` runs `test_protocol.py` on the locked interpreter.
-
-## Output Artifacts
+One editable file feeds everything; everything downstream is generated and committed.
 
 ```
-result/                        (nix build .#pythonEnv)
-└── bin/
-    └── scream-env/            # the namespaced locked venv
-        ├── python3            # 3.12, numpy 2.5.3 / jinja2 3.1.6 importable
-        ├── f2py, numpy-config
-        └── activate*
+nix/requirements.bak.txt      <- the only file a person edits
+        |  ./nix/update-lock.sh   (uv pip compile -> gen_toml -> uv lock; needs PyPI)
+        v
+nix/requirements.txt          generated, intermediate (the resolved pins)
+nix/pyproject.toml            generated: name "scream", requires-python ">=3.12",
+                              the dependency list uv2nix reads
+nix/uv.lock                   generated: every version pinned, every wheel hashed
+        |  committed to git: the lock is an *input* to nix build, not a lookup
+        v
+nix/package.nix               the uv2nix block: pinned pyproject-nix revs,
+                              workspace over nix/, wheel-preference overlay,
+                              mkVirtualEnv "scream-env"
+        v
+.#pythonEnv                   result/bin/scream-env/: the namespaced venv
+nix develop                   its bin/ on PATH: python3 *is* the locked interpreter
+nix flake check               the protocol test runs on it too
 ```
 
-`nix develop` puts the same venv's `bin/` on PATH: `python3` there **is** the locked
-interpreter (the shellHook echoes which one).
+### The source: `requirements.bak.txt`
 
-## Custom Overrides
+Three pins, because the tree's non-stdlib imports are exactly two packages (plus
+jinja2's dependency, named so the lock is honest about what it pulled in):
 
-`nix/myCustomOverrides.nix` is the doc's hook: force a package to come from nixpkgs
-instead of uv2nix (torch, pyside6/shiboken6 — examples commented in the file). Any
-override must be a `python312Packages.*` attribute or it drags a source build in.
+```
+numpy==2.5.3
+jinja2==3.1.6
+markupsafe==3.0.3
+```
 
-## Python Version Constraint
+The `==` pins are what make `update-lock.sh`'s `--upgrade` safe to run any day: it
+refreshes the resolution, never the pinned versions.
 
-The project uses **Python 3.12** (`pkgs.python312`), per the original document:
-numpy's wheels are the reason — the locked `numpy==2.5.3` ships the cp312 manylinux
-wheel the env fetches, and 3.12 is what the lock's `requires-python = ">=3.12"`
-resolves against. (The original doc's `numpy==1.26.4` example predates this repo's
-lock; the constraint it describes — pin the interpreter to the wheel set — is why
-`python312` stays.)
+### The generator: `update-lock.sh`
 
-## Deviations from the Original Document (commit `2260206`)
+The doc's three operations, verbatim in spirit: `uv pip compile` (with the doc's
+`--upgrade --prerelease=allow`), a `pyproject.toml` written from the resolved
+requirements, then `uv lock`. No dev-dependencies, no custom indexes: the repo's
+tests are stdlib unittest and every dependency is a plain PyPI wheel. uv is the
+NixOS system package; PyPI reachability is the only external need.
 
-| Original | Here | Why |
-|----------|------|-----|
-| `projectName = "someProject"` | `"scream"` | the doc's placeholder name; must match `pyproject.toml`'s `[project] name` (gotcha #2) |
-| p2j -> notebook -> executed HTML report, `xdg-open` launcher | none | this repo has no report; the env is the artifact |
-| `numpy==1.26.4`, torch CPU index | `numpy==2.5.3`, no custom sources | the repo's actual dependency set (P1) |
-| `builtins.fetchGit` (rev only) | `pkgs.fetchgit` (rev + sha256) | hermetic fetches; the revs are the doc's |
-| `nix/Lock2LocalPkgs.sh` in the commands table | not present | that script lived in `2260206`'s tree only; this flake's `flake.lock` is committed as-is |
-| doc's flake snippet (`packages.default = pkg`) | this repo's flake filters builder attrs, exposes `.#pythonEnv` | the engines stay `.#default`/`.#q4e`/`.#engine` |
+### The lock: `uv.lock` (committed)
 
-## Gotchas
+Four packages: jinja2 3.1.6, markupsafe 3.0.3, numpy 2.5.3, the `scream` project
+itself. `requires-python = ">=3.12"`. numpy 2.5.3 carries the
+`cp312-cp312-manylinux_2_28_x86_64` wheel; markupsafe its cp312 manylinux wheel;
+jinja2 is `py3-none-any`. This is why the build compiles nothing, as noted below.
 
-1. **Pinned git revs**: `fetchGit` without a `rev` fails in pure mode; bump revs
-   deliberately (and their hashes with them).
-2. **projectName must match**: `package.nix`'s `projectName = "scream"` must match
-   `pyproject.toml`'s `[project] name`.
-3. **Namespaced venv**: lives at `scream-env/` to avoid collision with system `python3`.
-4. **Editable source**: only `requirements.bak.txt` should be edited; run
-   `./nix/update-lock.sh` and commit all three generated files.
+### The nix side: `nix/package.nix`
 
-## Commands Reference
+The pyproject-nix ecosystem at the doc's exact three revs, each with a hash
+(`pkgs.fetchgit`, rev plus sha256: pure-eval-safe and hermetic; the doc's gotcha
+about unpinned `fetchGit` is satisfied by construction):
 
-| Command | Effect |
-|---------|--------|
-| `nix build .#pythonEnv` | Build the locked env (needs network for wheel fetches on first run) |
-| `nix develop` | Dev shell: locked `python3` + the engine toolchains |
-| `./nix/update-lock.sh` | Regenerate the lock files from `requirements.bak.txt` |
-| `result/bin/scream-env/python3 <script>` | Run a script in the locked venv |
-| `nix flake check` | Protocol test + header check — the protocol test runs on the locked python |
+| repo | rev |
+|------|-----|
+| pyproject.nix | `ddc400a6883b042646d0940e65971bb7f7e96107` |
+| uv2nix | `a541fda20d6784d88789cfcb221638b7c25a23dd` |
+| build-system-pkgs | `953d35d03a51dbecaf3feb3fb679eb63e90ebeb4` |
+
+Then, in the doc's order:
+
+- `python = pkgs.python312`: the interpreter the wheel set is chosen for. numpy's
+  cp312 wheel is the reason 3.12 stays pinned (the original doc's `numpy==1.26.4`
+  example predates this lock; the constraint it describes, pin the interpreter to
+  the wheel set, is what carries over).
+- `loadWorkspace { workspaceRoot = ./. }`: `package.nix` lives in `nix/`, so this
+  reads `nix/pyproject.toml` plus `nix/uv.lock`, the two files the generator writes.
+- `mkPyprojectOverlay { sourcePreference = "wheel" }`: fetch the locked wheels;
+  fall back to an sdist only where none exists. Everything locked has one, so no
+  Python here is ever compiled.
+- `myCustomOverrides.nix` composed last, so it wins: the hook for forcing a
+  nixpkgs build (torch-style cases). Empty today; any future override must be a
+  `python312Packages.*` attribute or it drags a source build in.
+- `appPythonEnv = pythonSet.mkVirtualEnv "scream-env" workspace.deps.default`:
+  the virtualenv itself, with `bin/python3` (3.12), `f2py`, `numpy-config` and the
+  activate scripts. A real venv layout, not a patched interpreter.
+
+### The artifact: `.#pythonEnv`
+
+The doc's namespaced-venv design, for the reason it gives there: `result/bin/
+scream-env/` never collides with a system `python3`. Two choices worth naming:
+
+- `src = pkgs.emptyDirectory`: the derivation only relinks `appPythonEnv`'s bin/,
+  so its hash depends on the locked env alone. An unrelated edit anywhere in the
+  tree never rebuilds it.
+- The install phase imports numpy, jinja2 and markupsafe under the locked
+  interpreter *before* linking anything, so the env is proven to work at build
+  time, not at first use.
+
+No launcher and no HTML report: the original document's `someProject` produced an
+executed notebook report opened via `xdg-open`; this repo has no report to open.
+The env is the artifact. (Recorded in the provenance note below.)
+
+## Changing the dependency set
+
+1. Edit `nix/requirements.bak.txt` (add, remove, or repin).
+2. `./nix/update-lock.sh`: regenerates the three generated files (needs PyPI).
+3. Commit all of them. The committed lock is what makes the next `nix build`
+   deterministic; an uncommitted lock means the next build resolves differently
+   on the next machine.
+
+Bumping a pin changes the env's hash by construction. That is the mechanism, not
+a leak: new inputs, new output, same rule.
+
+## Why this shape
+
+- **Committed lock, pinned revs, hashed fetches**: `nix build` resolves nothing at
+  build time. Determinism is content-addressing plus fixed inputs: the lock, the
+  revs and the wheel hashes are all inputs, so the output path is a function of
+  them alone. Verified below: the env's store paths deleted, rebuilt from
+  scratch, came back identical.
+- **Wheels only, cp312**: the whole env assembles in about 37 s with no compiler
+  and no network after the first fetch. A source-build fallback would reintroduce
+  exactly the drift this pipeline exists to remove.
+- **One env, three surfaces**: the dev shell, the artifact and the flake check all
+  run the same `appPythonEnv`, so "which Python ran my script?" has one answer.
+
+## Provenance: what carried over from `2260206`'s document
+
+That document described this pipeline in the abstract, against a different project
+(its own tree's files were Strata's packaging, not the doc's `someProject`).
+Carried over: the pipeline's shape (editable source, generator, committed lock,
+uv2nix, namespaced venv), the overlay order, the python312 wheel rationale, the
+pinned-rev gotcha, the projectName-must-match gotcha. Dropped or changed:
+`someProject` becomes `scream` (it must match `pyproject.toml`'s name), the p2j
+and jupyter HTML report plus the `xdg-open` launcher (nothing to open here), the
+torch CPU index and the `numpy==1.26.4` example (this repo's actual set), bare
+`builtins.fetchGit` becomes `pkgs.fetchgit` with hashes, and `Lock2LocalPkgs.sh`
+(it lived in that tree only; this flake's `flake.lock` is committed as-is).
 
 ## Verified (18 Dec 2026, P2 `9cd7ea1`)
 
 - `nix build .#pythonEnv`: 37 s, wheel fetches only, no compilation; the
-  derivation's own import check passed.
-- **Determinism**: all five env store paths deleted (numpy/jinja2/markupsafe wheels,
-  `scream-env`, `scream-python-env`), rebuilt from scratch — identical path
-  `/nix/store/0hqgws1nsbri3kh59yzqg8nr4kibh3x2-scream-python-env-0.1.0`.
-- The locked env runs: Python 3.12.16, numpy 2.5.3, jinja2 3.1.6, markupsafe 3.0.3.
-- `gen_iq2_tables.py` on the locked python reproduces the committed
-  `engine-q4e/src/q4e_iq2.cuh` byte-for-byte; `table_identity.py --rows 4` on it:
-  "VERDICT: IDENTICAL WEIGHTS" (pearson r 0.997167).
-- `nix flake check`: all checks passed (8.9 s).
+  derivation's import check passed.
+- Determinism: all five env store paths deleted (the three wheels, `scream-env`,
+  `scream-python-env`), rebuilt from scratch, and the identical path came back:
+  `/nix/store/0hqgws1nsbri3kh59yzqg8nr4kibh3x2-scream-python-env-0.1.0`. The main
+  tree, checked out at a different commit, evals to the same path.
+- The locked env runs: Python 3.12.16, numpy 2.5.3, jinja2 3.1.6, markupsafe
+  3.0.3.
+- Repo tools on it: `gen_iq2_tables.py` reproduces the committed
+  `engine-q4e/src/q4e_iq2.cuh` byte-for-byte; `table_identity.py --rows 4` reports
+  "VERDICT: IDENTICAL WEIGHTS" (pearson r 0.997167), M0's identity check
+  re-verified on the locked interpreter.
+- `nix flake check`: all checks passed (8.9 s); the protocol test runs on the
+  locked python.
 - `nix develop`: `python3` is the locked `scream-env/bin/python3`, 3.12.16.
+
+## Commands
+
+| Command | Effect |
+|---------|--------|
+| `nix build .#pythonEnv` | the locked env at `result/bin/scream-env/` (network on first run) |
+| `nix develop` | dev shell: locked `python3` plus the engine toolchains |
+| `./nix/update-lock.sh` | regenerate the lock files from `requirements.bak.txt` |
+| `result/bin/scream-env/python3 <script>` | run a script in the locked venv |
+| `nix flake check` | protocol test plus header check, on the locked interpreter |
