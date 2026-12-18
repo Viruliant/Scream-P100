@@ -1,0 +1,17 @@
+[project]
+name = "scream"
+version = "0.1.0"
+description = "Scream P100's Python tooling (locked by uv2nix, see nix/nixpython.md)"
+requires-python = ">=3.12"
+dependencies = [
+    "jinja2==3.1.6",
+    "markupsafe==3.0.3",
+    "numpy==2.5.3",
+]
+
+[tool.uv]
+# No dev-dependencies: the repo's tests are stdlib unittest (engine-q35/serve_tests) and
+# the protocol test (engine-q4e/serve/test_protocol.py) needs nothing beyond the stdlib.
+
+[tool.uv.sources]
+# No custom sources: every dependency above is a plain PyPI wheel.

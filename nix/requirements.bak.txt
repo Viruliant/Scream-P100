@@ -1,0 +1,20 @@
+# This repo's Python tooling, pinned so a checkout gets the same packages on any day (the
+# uv2nix pipeline in nix/nixpython.md: this is the only editable file; nix/update-lock.sh
+# regenerates requirements.txt, pyproject.toml and uv.lock from it).
+#
+# The tree's only third-party imports are these two: numpy (the table tools —
+# nix/q4e_test/table_identity.py, scripts/mtp_q4.py, engine/tools/cpu_experts_real.py,
+# engine-q35/d2_ref.py, the engine-inkling2 tools) and jinja2 (engine-q35/serve_qwen4.py's
+# chat-template machinery, engine-inkling2/tools/template_check.py). Everything else the
+# Python files import is stdlib (engine-q4e/serve/test_protocol.py, gen_iq2_tables.py and
+# the rest run on the stdlib alone).
+#
+# Python 3.12 is the pinned interpreter (nix/package.nix's python312, per nix/nixpython.md):
+# numpy's wheels are the reason — the cp312 manylinux wheel below is what the locked env
+# fetches, no source build.
+numpy==2.5.3
+jinja2==3.1.6
+
+# jinja2's dependency, pinned here the way the bak file pins its whole set (uv resolves it
+# to this anyway; naming it keeps the lock honest about what it pulled in)
+markupsafe==3.0.3
