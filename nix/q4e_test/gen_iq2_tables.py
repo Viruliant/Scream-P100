@@ -7,8 +7,9 @@ bit-match test checks both byte for byte.
 
 Run from a checkout whose third_party/llama.cpp is populated (an optional argument names the
 output file, default engine-q4e/src/q4e_iq2.cuh -- run it from the main tree, pointed at a
-worktree, to generate there):
-    /tmp/opencode/venv/bin/python nix/q4e_test/gen_iq2_tables.py [DST]
+worktree, to generate there). The interpreter is the locked uv2nix env like every other
+Python here (nix/nixpython.md); the script itself is stdlib-only:
+    nix develop --command python3 nix/q4e_test/gen_iq2_tables.py [DST]
 
 What lands in q4e_iq2.cuh (namespace q4e, __device__ const, as the grids always were):
     g_iq3xxs_grid[256]   uint32  4 magnitudes per entry (bytes 0..3, values 4..62)
