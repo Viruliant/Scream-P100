@@ -448,6 +448,43 @@ first request, `q4e-pf: experts of type 18`):
    the old engine's answers was not run (the smoke answer is coherent);
    vision stayed on ("images on", encoder loaded).
 
+### Layout change + download script (2026-12-18) — done
+
+Work: the IQ3_S files move to the regular q4k directory, `/home/5dd578ff/
+shared/models/`, where `get_qwen4_35b.sh` already puts the UD-Q4_K_XL files
+(the goal line above says `gsq-rco/`; that was the 15 Dec layout). Shard 1
+sits at the directory root, shard 2 a relative symlink to the IQ4_NL PLE table
+beside it. `profile/iq3s_profile.json` follows (`--native` and `vision.model`
+at the root). The live service's config (`/home/5dd578ff/shared/IQ3_S/
+iq3s_profile.json`) is outside the repo and untouched.
+
+The download follows the repo's pattern: `nix/q4e_test/get_qwen4_35b_iq3_GSQ.sh`
+is a thin quick-start wrapper that `exec`s `setup.sh --model qwen4_35b
+--quant gsq_rco`, as `get_qwen4_35b.sh` does for the q4k files; it just runs.
+`setup.sh` gains the `gsq_rco` quant under `--model qwen4_35b`, pinned like
+every target here (no Hub query, the convention the original setup.sh uses):
+ISTA's shard 1 (revision `38e9fe26...`, the ground truth verified twice above)
+and the PLE table in NEEDED, the shard-2 symlink after the download loop (the
+abliterated/q3_k_xl hard link is the same idea). `fill_profile.py` gains the
+`gsq_rco` quant (the IQ3_S shard names; `model_name` stays UD-Q4_K_XL's for
+client continuity, as the committed profile does), so `setup.sh` writes the
+IQ3_S run config too. The IQ3_S run comes from `get_qwen4_35b_iq3_GSQ.sh` on
+its own (gsq_rco brings the PLE table shard 2 symlinks to, and setup.sh prepares
+the tokenizer, strata and encoder); `get_qwen4_35b.sh` is the separate
+UD-Q4_K_XL download. The 40.96 GB BF16 n-gram table is not downloaded: M0
+verified the IQ4_NL table holds the same weights (r 0.997103).
+
+Verify on this machine: `setup.sh --quant gsq_rco --check` reports the model
+files in place (PLE and mmproj ok, the shard-2 symlink ok, shard 1 to verify on
+first run) and, for a fresh run directory, the first-run todos (strata,
+tokenizer, picture encoder, profile), exit 0; `fill_profile.py --quant gsq_rco`
+writes the IQ3_S profile (shard names swapped, both shards found beside
+`--native`); `run_iq3s_Qwen4_35b.sh`'s default-config path regenerates from the
+updated template and exits "already serving" with the live service up on 8080
+(untouched).
+
+Commit: `setup.sh: the gsq_rco quant, ISTA's Qwen4 IQ3_S; get_qwen4_35b_iq3_GSQ.sh wraps it`
+
 ### M6 — Wrap-up
 
 Work: HISTORY-style entry; plan doc status updates; decide whether the 38 GiB

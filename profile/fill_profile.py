@@ -95,6 +95,10 @@ QWEN4_QUANTS = {
     "q5_k_xl": ("Qwen4-35B-A3B-UD-Q5_K_XL-0000{}-of-00002.gguf", "qwen4-35b-a3b-ud-q5_k_xl"),
     "abliterated": ("Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-0000{}-of-00002.gguf", "qwen4-35b-a3b-ud-q4_k_xl-abliterated"),
     "q3_k_xl": ("Qwen4-35B-A3B-UD-Q3_K_XL-0000{}-of-00002.gguf", "qwen4-35b-a3b-ud-q3_k_xl"),
+    # ISTA-DASLab's GSQ-RCO IQ3_S of Qwen4-35B-A3B (18 Dec 2026, docs/IQ3_S_Q4E_PLAN.md): shard 1 is
+    # ISTA's, shard 2 the IQ4_NL PLE table symlinked beside it (M0); model_name stays UD-Q4_K_XL's for
+    # client continuity, as profile/iq3s_profile.json does
+    "gsq_rco": ("Qwen4-35B-A3B-GSQ-RCO-IQ3_S-0000{}-of-00002.gguf", "qwen4-35b-a3b-ud-q4_k_xl"),
 }
 # UD-Q5_K_XL on two 16 GB cards (12 Dec 2026): its weights leave ~1.66 GB a card (q4e stores its Q6_K experts without a pad):
 # one conversation of 262,144 positions in two tiers, chunks of 1024 for the read and ~37,700 positions cached on the cards; 524,288
@@ -136,7 +140,8 @@ def main():
     ap.add_argument("--one-chat", action="store_true", help="with --engine q4e: one conversation at a time (reads faster)")
     ap.add_argument("--quant", choices=sorted(QWEN4_QUANTS), default="q4_k_xl",
                     help="--model qwen4_35b on q4e: q4_k_xl (default), q5_k_xl (one chat, 262,144 positions on 16 GB cards), "
-                         "q3_k_xl (Unsloth's UD-Q3_K_XL) or abliterated (SC117's abliterated UD-Q4_K_XL; docs/Q4E.md, \"Other weights\")")
+                         "q3_k_xl (Unsloth's UD-Q3_K_XL), abliterated (SC117's abliterated UD-Q4_K_XL; docs/Q4E.md, \"Other weights\") "
+                         "or gsq_rco (ISTA-DASLab's Qwen4-35B-A3B-GSQ-RCO IQ3_S; docs/IQ3_S_Q4E_PLAN.md)")
     ap.add_argument("--template", help="another template than the model's")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()

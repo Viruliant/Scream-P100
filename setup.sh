@@ -47,7 +47,9 @@
 #                    SC117's abliterated UD-Q4_K_XL (refusals removed from 78 dense tensors; its second shard is Unsloth's
 #                    UD-Q4_K_XL's, so with that file in --models it is hard-linked, not downloaded; the q4_k_xl profiles);
 #                    q3_k_xl, Unsloth's UD-Q3_K_XL (19.4 GB; gate/up experts in IQ3_S and IQ4_XS: 5.4 GB smaller than
-#                    UD-Q4_K_XL, lossy against it; its second shard is UD-Q4_K_XL's too, hard-linked the same way)
+#                    UD-Q4_K_XL, lossy against it; its second shard is UD-Q4_K_XL's too, hard-linked the same way);
+#                    gsq_rco, ISTA-DASLab's Qwen4-35B-A3B-GSQ-RCO IQ3_S (16.6 GB, docs/IQ3_S_Q4E_PLAN.md; its second
+#                    shard is the IQ4_NL PLE table symlinked beside it, M0, so the 40.96 GB BF16 table is not downloaded)
 #   --models DIR     the model files somewhere else (for example already downloaded); missing ones are downloaded there
 #   --strata DIR     an existing Strata checkout at v0.2.9 instead of DATA/strata-v0.2.9
 #   --no-pictures    no projector download, no encoder build, a profile without pictures
@@ -97,6 +99,9 @@ QWEN4=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/400b9113d44de8df
 QWEN4_Q5=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q5_K_XL
 QWEN4_ABL=https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF/resolve/4506910f25535c114bb2139213518677e6c1335e/UD-Q4_K_XL
 QWEN4_Q3=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q3_K_XL
+# Qwen4-35B-A3B's GSQ-RCO IQ3_S (--quant gsq_rco, 18 Dec 2026, docs/IQ3_S_Q4E_PLAN.md): ISTA-DASLab's
+# conversion, pinned at the revision this repo verified twice (the pin convention every target here uses)
+QWEN4_GSQ=https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/resolve/38e9fe264223145a2c0b52e77d569da0a1161e9f
 IQ3_S=(Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf)
 Q4_K_XL=(Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf
          Qwen3.8-Flash-Next-UD-Q4_K_XL-00003-of-00004.gguf Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf)
@@ -107,6 +112,9 @@ QWEN4_FILES=(Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf Qwen4-35B-A3B-UD-Q4_K_
 QWEN4_Q5_FILES=(Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf Qwen4-35B-A3B-UD-Q5_K_XL-00002-of-00002.gguf)
 QWEN4_ABL_FILES=(Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00001-of-00002.gguf Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00002-of-00002.gguf)
 QWEN4_Q3_FILES=(Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf)
+# GSQ-RCO IQ3_S: shard 1 is ISTA's; shard 2 is the IQ4_NL PLE table symlinked beside it (M0: the same
+# weights as ISTA's BF16 table, r 0.997103), so only shard 1 is downloaded and the PLE table (QWEN4_FILES[1]) is what shard 2 points at
+QWEN4_GSQ_FILES=(Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00002-of-00002.gguf)
 MMPROJ=mmproj-Qwen3.8-Flash-Next-BF16.gguf   # ISTA-DASLab's projector, also for UD-Q4_K_XL and Edge0 (ours runs it with all three)
 QWEN4_MMPROJ=mmproj-F16.gguf   # Unsloth's projector, from Qwen4-35B-A3B's repository (the revision of QWEN4)
 declare -A SIZE=([${IQ3_S[0]}]=54817524224 [${IQ3_S[1]}]=28800138432
@@ -116,6 +124,7 @@ declare -A SIZE=([${IQ3_S[0]}]=54817524224 [${IQ3_S[1]}]=28800138432
                  [${QWEN4_Q5_FILES[0]}]=27838636640 [${QWEN4_Q5_FILES[1]}]=15360344256
                  [${QWEN4_ABL_FILES[0]}]=24719106144 [${QWEN4_ABL_FILES[1]}]=11520258240
                  [${QWEN4_Q3_FILES[0]}]=19360743520 [${QWEN4_Q3_FILES[1]}]=11520258240
+                 [${QWEN4_GSQ_FILES[0]}]=16613949728
                  [$MMPROJ]=907543008 [$QWEN4_MMPROJ]=899283200)
 declare -A SHA=([${IQ3_S[0]}]=4c1eb2ceb4915e1192f4f386021897bde56a97f40a0bb78bb86465e0f7d2aca3
                 [${IQ3_S[1]}]=316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113
@@ -135,10 +144,11 @@ declare -A SHA=([${IQ3_S[0]}]=4c1eb2ceb4915e1192f4f386021897bde56a97f40a0bb78bb8
                 [${QWEN4_ABL_FILES[1]}]=419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4
                 [${QWEN4_Q3_FILES[0]}]=8f74f0d5a9dda914c5dc2046249002d529cdbb84155559514921779d68b61810
                 [${QWEN4_Q3_FILES[1]}]=419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4
+                [${QWEN4_GSQ_FILES[0]}]=4177fa7433d4f4d98a079d2520ae85316151ed883b2a2f2fd1ab05d18c2d73c6
                 [$MMPROJ]=b1a82259702816a5330d7bd7607cd9676b11780e79ff7348c21103ff3ce49bd0
                 [$QWEN4_MMPROJ]=3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6)
 
-[ $# -ge 1 ] && [ "${1#-}" = "$1" ] || die "usage: bash setup.sh DATA [--model iq3_s|q4_k_xl|edge0|qwen4_35b] [--engine split|q4e] [--quant q4_k_xl|q5_k_xl|q3_k_xl|abliterated] [--models DIR] [--strata DIR] [--no-pictures] [--pictures-gpu] [--cpu-experts] [--route-prior X] [--ram 96|64|32] [--coder] [--fast] [--gpu A,B] [--check]"
+[ $# -ge 1 ] && [ "${1#-}" = "$1" ] || die "usage: bash setup.sh DATA [--model iq3_s|q4_k_xl|edge0|qwen4_35b] [--engine split|q4e] [--quant q4_k_xl|q5_k_xl|q3_k_xl|abliterated|gsq_rco] [--models DIR] [--strata DIR] [--no-pictures] [--pictures-gpu] [--cpu-experts] [--route-prior X] [--ram 96|64|32] [--coder] [--fast] [--gpu A,B] [--check]"
 DATA=$1
 shift
 MODEL=iq3_s ENGINE= QUANT=q4_k_xl MODELS='' STRATA='' PICTURES=1 PICTURES_GPU=0 CPU_EXPERTS=0 PRIOR=0 RAM=96 RAM_SET=0 CODER=0 FAST=0 CHECK=0 GPU=''
@@ -147,8 +157,8 @@ while [ $# -gt 0 ]; do
     --model) MODEL=${2:?--model iq3_s, q4_k_xl, edge0 or qwen4_35b}
              case "$MODEL" in iq3_s|q4_k_xl|edge0|qwen4_35b) ;; *) die "--model: iq3_s, q4_k_xl, edge0 or qwen4_35b" ;; esac; shift 2 ;;
     --engine) ENGINE=${2:?--engine split or q4e}; case "$ENGINE" in split|q4e) ;; *) die "--engine: split or q4e" ;; esac; shift 2 ;;
-    --quant) QUANT=${2:?--quant q4_k_xl, q5_k_xl, q3_k_xl or abliterated}
-             case "$QUANT" in q4_k_xl|q5_k_xl|q3_k_xl|abliterated) ;; *) die "--quant: q4_k_xl, q5_k_xl, q3_k_xl or abliterated" ;; esac; shift 2 ;;
+    --quant) QUANT=${2:?--quant q4_k_xl, q5_k_xl, q3_k_xl, abliterated or gsq_rco}
+             case "$QUANT" in q4_k_xl|q5_k_xl|q3_k_xl|abliterated|gsq_rco) ;; *) die "--quant: q4_k_xl, q5_k_xl, q3_k_xl, abliterated or gsq_rco" ;; esac; shift 2 ;;
     --models) MODELS=${2:?--models DIR}; shift 2 ;;
     --strata) STRATA=${2:?--strata DIR}; shift 2 ;;
     --no-pictures) PICTURES=0; shift ;;
@@ -207,6 +217,7 @@ for f in "${QWEN4_FILES[@]}"; do URL[$f]=$QWEN4/$f; done
 for f in "${QWEN4_Q5_FILES[@]}"; do URL[$f]=$QWEN4_Q5/$f; done
 for f in "${QWEN4_ABL_FILES[@]}"; do URL[$f]=$QWEN4_ABL/$f; done
 for f in "${QWEN4_Q3_FILES[@]}"; do URL[$f]=$QWEN4_Q3/$f; done
+for f in "${QWEN4_GSQ_FILES[@]}"; do URL[$f]=$QWEN4_GSQ/$f; done
 case $MODEL in
   iq3_s) NEEDED=("${IQ3_S[@]}") ;;
   q4_k_xl) NEEDED=("${Q4_K_XL[@]}") ;;
@@ -216,6 +227,7 @@ case $MODEL in
                q5_k_xl) NEEDED=("${QWEN4_Q5_FILES[@]}") ;;
                abliterated) NEEDED=("${QWEN4_ABL_FILES[@]}") ;;
                q3_k_xl) NEEDED=("${QWEN4_Q3_FILES[@]}") ;;
+               gsq_rco) NEEDED=("${QWEN4_GSQ_FILES[0]}" "${QWEN4_FILES[1]}") ;;   # ISTA's shard 1, then the PLE table shard 2 symlinks to
              esac ;;
 esac
 NEXTN=0   # the draft layer inside the model's GGUF (Qwen4-35B-A3B's blk.40), not prepared from Qwen's checkpoint
@@ -441,6 +453,25 @@ for f in "${NEEDED[@]}"; do
   echo "$f $(stat -L -c '%s %Y' "$p")" >> "$MODELS/.verified"
   ok "$f"
 done
+
+# gsq_rco's shard 2: the IQ4_NL PLE table beside shard 1 (M0 verified it holds the same weights as
+# ISTA's BF16 table, r 0.997103, docs/IQ3_S_Q4E_PLAN.md), a symlink, not the 40.96 GB BF16 download;
+# the PLE table is in NEEDED, so it is here by now (the abliterated/q3_k_xl hard link above is the same idea)
+if [ "$MODEL" = qwen4_35b ] && [ "$QUANT" = gsq_rco ]; then
+  b=$MODELS/${QWEN4_GSQ_FILES[1]}
+  if [ ! -e "$b" ]; then
+    if [ "$CHECK" = 1 ]; then
+      todo "symlink $b to ${QWEN4_FILES[1]} (the IQ4_NL PLE table, M0)"
+    else
+      ln -sfn "${QWEN4_FILES[1]}" "$b"
+      say "${QWEN4_GSQ_FILES[1]}: symlink to ${QWEN4_FILES[1]} (the IQ4_NL PLE table, M0)"
+    fi
+  elif [ -f "$b" ] && [ ! -L "$b" ]; then
+    say "WARNING: $b is a regular file; q4e serves the IQ4_NL PLE table (M0), remove it to symlink"
+  elif [ "$CHECK" = 1 ]; then
+    ok "${QWEN4_GSQ_FILES[1]} (symlink to ${QWEN4_FILES[1]}, the IQ4_NL PLE table)"
+  fi
+fi
 
 # ------------------------------------------------------------------ the tokenizer folder and the MTP draft layer
 run_tool() { (cd "$STRATA" && STRATA_GGUF_PY="$GG/gguf-py" .venv/bin/python "$@"); }

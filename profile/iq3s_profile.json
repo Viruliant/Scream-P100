@@ -12,14 +12,14 @@
  "vision": {
   "exe": "/home/5dd578ff/shared/models/strata-v0.2.9/build-vision/bin/strata-vision",
   "mmproj": "/home/5dd578ff/shared/models/mmproj-F16.gguf",
-  "model": "/home/5dd578ff/shared/models/gsq-rco/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+  "model": "/home/5dd578ff/shared/models/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
   "gpu": false,
   "max_tokens": 1024,
   "cuda_device": 0
  },
  "args": [
   "--native",
-  "/home/5dd578ff/shared/models/gsq-rco/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+  "/home/5dd578ff/shared/models/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
   "--mtp",
   "nextn",
   "--draft-vocab",

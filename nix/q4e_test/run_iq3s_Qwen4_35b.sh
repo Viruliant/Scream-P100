@@ -5,8 +5,8 @@
 # whose "exe" is repointed at the fresh build (the committed profile carries the old store path).
 #
 # DATA is the run directory: the generated iq3s_profile.json, the log and the pid go there. The model
-# stays where it is, /home/5dd578ff/shared/models/gsq-rco/ (shard 1 ISTA's IQ3_S, shard 2 the M0
-# symlink to the IQ4_NL PLE table). The server runs in the background, its log in DATA/logs/q4e_test.log
+# stays where it is, the regular q4k directory /home/5dd578ff/shared/models/ (shard 1 ISTA's IQ3_S,
+# shard 2 the M0 symlink to the IQ4_NL PLE table; get_qwen4_35b_iq3_GSQ.sh puts them there). The server runs in the background, its log in DATA/logs/q4e_test.log
 # and its pid in DATA/q4e_test.pid; nix/q4e_test/end_service.sh stops it. The engine loads in about
 # five minutes, so the script waits up to STRATA_WAIT seconds (900 by default) for /health, failing fast with the log's
 # tail if the server's process dies on the way (15 Dec, M5's dry run).
