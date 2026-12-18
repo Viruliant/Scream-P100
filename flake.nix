@@ -4,7 +4,8 @@
 #
 #   nix build                       # .#default: strata-split-2 (2 cards, sm_60, PF_JOB 96, fnx)
 #   nix profile install .#default
-#   nix develop                     # cmake/ninja/nvcc and the pinned llama.cpp headers
+#   nix build .#pythonEnv           # the locked Python env (uv2nix over nix/uv.lock, nix/nixpython.md)
+#   nix develop                     # cmake/ninja/nvcc, the pinned llama.cpp headers and the locked python3
 #   nix flake check                 # the engine's no-peer rule and the iq3s_x.cuh check
 {
   description = "Scream P100: q4e (Qwen4-35B-A3B's engine) and strata-split-2, built with nix";
@@ -57,9 +58,13 @@
             # nixpkgs' newest set, 13.5 today, whose nvcc refuses sm_60 — setup.sh's picture encoder
             # would die on it (scripts/toolchain.sh, "a 12.x toolkit is needed"). The merged toolkit
             # root is the CUDA= that scripts/toolchain.sh wants; its bin/ has nvcc 12.9.
+            #
+            # The shell's python3 is the locked uv2nix env (nix/nixpython.md): numpy/jinja2 from
+            # the committed uv.lock on python312, never nixpkgs' moving python3 — every Python
+            # environment this flake provides is the deterministic one.
             packages = with pkgs;
-              [ bash cmake ninja git diffutils python3 pkg.cudaSet.cudatoolkit pkg.cudaSet.cuda_nvcc ]
-              ++ [ pkg.engine.passthru.llamaCpp pkg.q4eMock ];
+              [ bash cmake ninja git diffutils pkg.cudaSet.cudatoolkit pkg.cudaSet.cuda_nvcc ]
+              ++ [ pkg.engine.passthru.llamaCpp pkg.q4eMock pkg.pythonEnv.passthru.appPythonEnv ];
             shellHook = ''
               # build.sh's variables, from the same sources the nix build uses
               export STRATA_GGML_DIR="${pkg.engine.passthru.llamaCpp}"
@@ -75,6 +80,7 @@
               echo "  nvcc: $(nvcc --version | tail -1)"
               echo "  strata-split's llama.cpp headers: STRATA_GGML_DIR=$STRATA_GGML_DIR ($LLAMA_COMMIT)"
               echo "  q4e-mock: $(command -v q4e-mock)  (python3 engine-q4e/serve/test_protocol.py)"
+              echo "  python3: $(python3 --version 2>&1) at $(command -v python3) — uv2nix-locked (nix/nixpython.md)"
             '';
           };
         });

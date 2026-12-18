@@ -8,6 +8,7 @@
 # Usage:
 #   nix build                       # .#default: q4e, for two Tesla P100 (sm_60)
 #   nix build .#q4e-titan           # the same for Titan Xp and other GP102 cards (sm_61)
+#   nix build .#pythonEnv           # the locked Python env (uv2nix, nix/nixpython.md)
 #   nix build .#engine              # strata-split-2, 2 cards, sm_60, PF_JOB 96
 #   nix build .#engine-q35          # strata-split-2 for the Qwen4-35B-A3B geometry
 #   nix profile install .#default   # install into the user profile
@@ -62,6 +63,71 @@ let
 
   # nvcc 12.9's host compiler is the one nixpkgs keeps with the CUDA package set.
   cudaStdenv = cudaSet.backendStdenv;
+
+  # -- The Python environment: uv2nix over a committed uv.lock (nix/nixpython.md) ----
+  # nix/requirements.bak.txt is the editable source; nix/update-lock.sh regenerates
+  # requirements.txt, pyproject.toml and uv.lock from it, and all three are committed.
+  # The fetchgit revs below are pinned with hashes: unpinned fetchGit fails in pure
+  # evaluation, and the revs plus the committed lock are what make the env
+  # deterministic — the same inputs always give the same env, every dependency a
+  # cp312 wheel, nothing built from source (nix/nixpython.md, "Gotchas" and "Python
+  # Version Constraint"). First build needs network for the wheel fetches; after that
+  # the store paths are fixed and offline.
+  projectName = "scream";   # must match pyproject.toml's [project] name (Gotchas #2)
+
+  pyproject-nix = import (pkgs.fetchgit {
+    url = "https://github.com/pyproject-nix/pyproject.nix.git";
+    rev = "ddc400a6883b042646d0940e65971bb7f7e96107";
+    sha256 = "sha256-vcCAvhtA7hG+/gOge29hYHy7I/dLkIsr5nLx4sFEQic=";
+  }) { inherit lib; };
+
+  uv2nix = import (pkgs.fetchgit {
+    url = "https://github.com/pyproject-nix/uv2nix.git";
+    rev = "a541fda20d6784d88789cfcb221638b7c25a23dd";
+    sha256 = "sha256-PeENT3Fu7a7YrX5zIHjdxai8GzPcxpKn+nQsgByhwNo=";
+  }) { inherit pyproject-nix lib; };
+
+  pyproject-build-systems = import (pkgs.fetchgit {
+    url = "https://github.com/pyproject-nix/build-system-pkgs.git";
+    rev = "953d35d03a51dbecaf3feb3fb679eb63e90ebeb4";
+    sha256 = "sha256-pyru9MpuXRiyq0Bd4q0nHpL4T6HCuZT4B+alcgAYE4A=";
+  }) { inherit pyproject-nix uv2nix lib; };
+
+  # Python 3.12 (nix/nixpython.md): numpy 2.5.3's cp312 manylinux wheel is what the env
+  # fetches — no source build, so the env assembles in seconds and stays the same.
+  python = pkgs.python312;
+
+  # workspaceRoot is this file's own directory: nix/pyproject.toml + nix/uv.lock —
+  # the doc's "Loading the Workspace" reads exactly those two.
+  workspace = uv2nix.lib.workspace.loadWorkspace {
+    workspaceRoot = ./.;
+  };
+
+  # wheel preference: fetch the locked cp312 wheels, fall back to an sdist only where
+  # no wheel exists (nix/nixpython.md, "Creating the Overlay"). Everything locked has
+  # one, so nothing here compiles Python.
+  uvLockedOverlay = workspace.mkPyprojectOverlay {
+    sourcePreference = "wheel";
+  };
+
+  # the override hook, composed last so it wins — the doc's overlay order:
+  # build-systems, uvLockedOverlay, myCustomOverrides
+  myCustomOverrides = import ./myCustomOverrides.nix {
+    inherit pkgs python;
+  };
+
+  pythonSet = (pkgs.callPackage pyproject-nix.build.packages {
+    inherit python;
+  }).overrideScope (
+    lib.composeManyExtensions [
+      pyproject-build-systems.overlays.default
+      uvLockedOverlay
+      myCustomOverrides
+    ]
+  );
+
+  # the locked virtualenv itself: bin/python3 plus every locked package's entry points
+  appPythonEnv = pythonSet.mkVirtualEnv "${projectName}-env" workspace.deps.default;
 
   # Only what each build reads, as its own fileset: .git, build*/, and the rest of the tree stay out
   # of the derivations' inputs. strata-split needs the CMake tree and the NOTICE files it quotes; q4e
@@ -318,13 +384,46 @@ let
   };
 
   # engine-q4e/serve/test_protocol.py: Strata's engine line protocol as q4e speaks it, against
-  # q4e-mock. Plain Python 3, no GPU, no model — it runs anywhere, so `nix flake check` runs it.
+  # q4e-mock. No GPU, no model, stdlib-only Python — and the interpreter is the locked
+  # uv2nix env like every other Python here (nix/nixpython.md), so `nix flake check` runs
+  # it on the deterministic one.
   q4eProtocolTest = pkgs.runCommand "q4e-protocol-test" {
-    nativeBuildInputs = [ pkgs.python3 q4eMock ];
+    nativeBuildInputs = [ appPythonEnv q4eMock ];
   } ''
     python3 ${q4eSrc}/engine-q4e/serve/test_protocol.py ${q4eMock}/bin/q4e-mock
     echo "q4e's engine line protocol: 16 of 16 passed" > "$out"
   '';
+
+  # .#pythonEnv — the doc's artifact: the locked env, namespaced under
+  # result/bin/scream-env/ so it never collides with a system python3
+  # (nix/nixpython.md, "Output Artifacts" and "Key design decisions"). No launcher and
+  # no HTML report — this repo has no report to open; the env is what the dev shell,
+  # the protocol test and the repo's Python tools run on. The build itself checks the
+  # env works: numpy, jinja2 and markupsafe import under the locked interpreter.
+  pythonEnv = pkgs.stdenv.mkDerivation {
+    pname = "${projectName}-python-env";
+    version = version;
+    # not the tree: the derivation only relinks appPythonEnv's bin/, so its hash depends
+    # on the locked env alone — an unrelated file's change never rebuilds it
+    src = pkgs.emptyDirectory;
+    nativeBuildInputs = [ appPythonEnv ];
+    installPhase = ''
+      runHook preInstall
+      ${appPythonEnv}/bin/python3 -c 'import numpy, jinja2, markupsafe; print("python env ok:", numpy.__version__, jinja2.__version__, markupsafe.__version__)'
+      mkdir -p $out/bin/${projectName}-env
+      for f in ${appPythonEnv}/bin/*; do
+        ln -s "$f" "$out/bin/${projectName}-env/"
+      done
+      runHook postInstall
+    '';
+    # the raw venv (not the namespaced farm) for the dev shell: its bin/ goes on PATH,
+    # so `python3` in `nix develop` is the locked interpreter
+    passthru = { inherit appPythonEnv; };
+    meta = with lib; {
+      description = "Scream P100's Python environment, locked by uv2nix (nix/nixpython.md)";
+      platforms = platforms.linux;
+    };
+  };
 
 in
 rec {
@@ -340,6 +439,11 @@ rec {
   q4e = mkQ4e { };
   q4e-titan = mkQ4e { arch' = "sm_61"; };
   inherit q4eMock q4eProtocolTest;
+
+  # -- Python: the locked uv2nix env (nix/nixpython.md) -----------------------
+  # .#pythonEnv is the doc's namespaced artifact (result/bin/scream-env/); the raw venv
+  # rides on its passthru for the dev shell (flake.nix) and the protocol test.
+  inherit pythonEnv;
 
   # -- strata-split-2: the other engine --------------------------------------
   # .#engine and .#split are the same derivation: build.sh's production build
